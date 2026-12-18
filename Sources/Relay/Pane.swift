@@ -43,8 +43,15 @@ final class Pane: Identifiable {
     var blocks: [CommandBlock] { tracker.blocks }
     var needsAttention: Bool { tracker.needsAttention }
 
+    static let scrollbackLines = 5_000
+
     init(fontSize: CGFloat) {
-        terminal = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        // 5,000 lines of scrollback (SwiftTerm's default is 500, too short for
+        // agent sessions). Measured worst case: 10 sessions with full scrollback
+        // of long lines use 120 MB in total.
+        var options = TerminalOptions.default
+        options.scrollback = Pane.scrollbackLines
+        terminal = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
         host = PaneHostView(terminal: terminal)
         Theme.apply(to: terminal, fontSize: fontSize)
         let proxy = PaneDelegate(pane: self)

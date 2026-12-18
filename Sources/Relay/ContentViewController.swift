@@ -22,8 +22,12 @@ final class ContentViewController: NSViewController {
     }
 
     /// Rebuilds the view tree for the selected session.
+    /// Panes currently on screen; only these use Metal.
+    private var visiblePanes: [Pane] = []
+
     func reload(focus: Bool = true) {
         view.subviews.forEach { $0.removeFromSuperview() }
+        defer { updateRenderers() }
         guard let session = store.selected else { shownSessionID = nil; return }
         shownSessionID = session.id
         let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }
@@ -42,6 +46,21 @@ final class ContentViewController: NSViewController {
 
     func layoutChanged(in session: Session) {
         if session.id == shownSessionID { reload() } else { updateDimming() }
+    }
+
+    /// Puts on-screen panes on Metal and everything else on Core Text.
+    private func updateRenderers() {
+        let shown: [Pane]
+        if let session = store.selected {
+            let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }
+            shown = zoomed.map { [$0] } ?? session.panes
+        } else {
+            shown = []
+        }
+        let shownIDs = Set(shown.map(\.id))
+        for pane in visiblePanes where !shownIDs.contains(pane.id) { Theme.setVisible(false, pane.terminal) }
+        for pane in shown { Theme.setVisible(true, pane.terminal) }
+        visiblePanes = shown
     }
 
     func focusSelectedPane() {

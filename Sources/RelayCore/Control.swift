@@ -72,6 +72,8 @@ public struct SessionInfo: Codable, Equatable, Sendable {
     public var command: String?
     /// The sidebar folder it is in.
     public var folder: String?
+    /// "metal" while on screen, "coretext" when hidden (diagnostics).
+    public var renderer: String?
 
     public init(state: String, number: Int, id: String, title: String, directory: String?, detail: String,
                 agent: String?, lastExitCode: Int32?, openedBy: String?, command: String? = nil,

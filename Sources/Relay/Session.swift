@@ -471,12 +471,15 @@ extension SessionStore {
     func info(_ session: Session) -> SessionInfo {
         let number = (sessions.firstIndex { $0.id == session.id } ?? 0) + 1
         let lastExit = session.focusedPane?.blocks.last(where: { !$0.isRunning })?.exitCode
-        return SessionInfo(state: session.activity.stateName, number: number, id: session.shortID,
+        let result = SessionInfo(state: session.activity.stateName, number: number, id: session.shortID,
                            title: session.title, directory: session.focusedPane?.directory,
                            detail: session.subtitle, agent: session.activity.agent?.name,
                            lastExitCode: lastExit, openedBy: session.openedBy,
                            command: session.launchCommand ?? session.focusedPane?.blocks.first?.command,
                            folder: session.folderID.flatMap { id in folders.first { $0.id == id }?.name })
+        var withRenderer = result
+        withRenderer.renderer = session.focusedPane.map { $0.terminal.isUsingMetalRenderer ? "metal" : "coretext" }
+        return withRenderer
     }
 
     func handle(_ request: ControlRequest) -> ControlResponse {

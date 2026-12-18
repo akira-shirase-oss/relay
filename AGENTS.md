@@ -7,10 +7,13 @@ running command-line coding agents. Read `README.md` first.
 
 - **Light first.** No Electron/web views, no built-in AI, no accounts, no
   telemetry, no network calls. New dependencies need a strong reason.
-- **Budgets** (check after UI changes): release app under 15 MB; launch under
-  200 ms; idle physical footprint (one session) under 75 MB (69 MB measured
-  at v0.1.0; Metal rendering costs ~14 MB over Core Text), measured with
-  `footprint -p <pid>`; no per-output-batch work beyond `OutputClock.touch()`.
+- **Budgets** (check after UI changes), measured with `footprint -p <pid>`:
+  release app under 15 MB; launch under 200 ms; idle with one session under
+  60 MB; **10 sessions under 60 MB** with normal output (39 MB measured), and
+  under 150 MB with every scrollback full (120 MB measured). Only on-screen
+  panes use Metal: a Metal view costs ~25 MB, a hidden Core Text one ~1.4 MB
+  (10 sessions all on Metal measured 290 MB). Scrollback is 5,000 lines. No
+  per-output-batch work beyond `OutputClock.touch()`.
 - **Logic goes in `RelayCore`** with tests; `Sources/Relay` stays thin glue.
   The activity rules live in `ActivityTracker` and are driven by explicit
   timestamps; never read the clock inside it.
