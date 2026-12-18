@@ -1,0 +1,9 @@
+{
+  "name": "durable-runner-pilot",
+  "description": "Durable Runner: release build, then the pilot story; the CI gate alongside",
+  "steps": [
+    { "title": "pilot", "command": "export PATH=\"$(brew --prefix rustup)/bin:$PATH\" && cargo build --release && examples/pilot/run.sh" },
+    { "title": "check gate", "command": "export PATH=\"$(brew --prefix rustup)/bin:$PATH\" && scripts/check.sh", "waitForPrevious": true },
+    { "title": "agent", "command": "codex", "focus": true }
+  ]
+}

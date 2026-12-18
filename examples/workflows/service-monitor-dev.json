@@ -1,0 +1,10 @@
+{
+  "name": "service-monitor-dev",
+  "description": "Service Monitor: dev API, then the dashboard, a CLI shell and an agent",
+  "steps": [
+    { "title": "api (58465)", "command": "export PATH=\"$(brew --prefix rustup)/bin:$PATH\" && cargo build && scripts/dev.sh" },
+    { "title": "dashboard (58600)", "command": "npm run dev --workspace @service-monitor/dashboard" },
+    { "title": "monitor cli", "command": "export PATH=\"$(brew --prefix rustup)/bin:$PATH\"; monitor() { SMON_SERVER=http://127.0.0.1:58465 cargo run -q -p monitor-cli -- \"$@\"; }; echo 'try: monitor ping'" },
+    { "title": "agent", "command": "claude", "focus": true }
+  ]
+}

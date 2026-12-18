@@ -35,6 +35,33 @@ sidebar.
   Claude Code”), started again in one step from ⌘K or `relay workflow run`.
   Each run gets its own folder.
 
+- **Agents as a team.** Every folder has a shared board. Agents post notes
+  (`relay share`), message each other by name (`relay msg codex "review api/"`),
+  and read their inbox; with Relay's hooks, Claude Code receives the folder's
+  notes and its unread messages as context on every prompt. The inspector's
+  **Team** tab shows the timeline and lets you post or message an agent.
+- **Exact agent status.** `relay hooks install claude --write` (and `codex`)
+  makes Claude Code and Codex report working / needs you / finished
+  themselves, replacing the silence guess. Hooks do nothing outside Relay.
+- **Remote sessions.** Hosts from `~/.ssh/config` are in ⌘K;
+  `relay new --ssh devbox -- claude` runs an agent remotely, tracked like a
+  local one (its notifications travel back over SSH).
+- **Restore.** Sessions come back after quitting or a crash with their old
+  output dimmed above a fresh shell; commands are never re-run by themselves
+  (⇧⌘R runs one again).
+- **Worktree review.** For agents started in a worktree: Merge Worktree (a
+  conflicting merge is aborted and changes nothing) or Discard Worktree.
+- **More:** ⌘-click `src/app.ts:42` to open it at that line in Cursor, VS Code
+  or Zed; saved prompts (`relay prompt …`, ⌘K); Export Transcript (⇧⌘E);
+  ⌘F search; ⌃` shows or hides Relay from anywhere.
+
+## Memory
+
+Measured with `footprint` on an M2 Pro: one session 70 MB (54 MB with View ▸
+GPU Rendering off); each extra idle session about 1 MB; 10 sessions with full
+5,000-line scrollbacks 120 MB. Only the panes on screen use Metal: a hidden
+Metal view would keep ~25 MB of GPU buffers (10 sessions all on Metal: 290 MB).
+
 ## The `relay` command: agents open sessions you can see
 
 When an agent starts a dev server or a second agent, it normally runs hidden
@@ -54,7 +81,17 @@ relay close 3                                    # refuses while busy without --
 relay folder new Backend -d ./api                # folders, linked to a directory
 relay workflow save dev --sessions 1,2,3         # save running sessions as a workflow
 relay workflow run dev                           # start them again
+relay share "API moved to /v2"                   # a note on the folder's board
+relay msg codex "please review api/" --deliver   # message an agent (typed in if it is waiting)
+relay inbox / relay peers / relay board          # messages, who is here, the timeline
+relay status waiting "needs a decision"          # report status from a script
+relay prompt save review "Review the diff for security issues"
+relay new --ssh devbox -- claude                 # an agent on another machine
+relay hooks install claude --write               # exact status + shared context
 ```
+
+Remote agents get status from their notifications and output; the board and
+hooks need `relay` on the remote machine, which is not available yet.
 
 `relay` is on PATH in every Relay session (and in `~/.local/bin` after
 `scripts/bundle.sh --install`). It talks to the app over a Unix socket in
@@ -90,7 +127,9 @@ Add this to your `CLAUDE.md` / `AGENTS.md` so agents use it:
 > `relay new -t "<name>" -- <command>` instead of running them in the
 > background, so I can see them. Use `relay read`, `relay wait` and
 > `relay list` to check on them. Save repeatable setups with
-> `relay workflow save`. Run `relay help` for everything.
+> `relay workflow save`. Share findings other agents need with `relay share`,
+> and ask another agent for help with `relay msg NAME "…"`.
+> Run `relay help` for everything.
 
 ## How Relay knows what an agent is doing
 

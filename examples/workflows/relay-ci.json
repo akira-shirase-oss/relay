@@ -1,0 +1,8 @@
+{
+  "name": "relay-ci",
+  "description": "Relay's own tests, then a release build (used to dogfood Relay)",
+  "steps": [
+    { "title": "tests", "command": "swift test 2>&1 | tail -3" },
+    { "title": "release build", "command": "swift build -c release 2>&1 | tail -2", "waitForPrevious": true }
+  ]
+}
