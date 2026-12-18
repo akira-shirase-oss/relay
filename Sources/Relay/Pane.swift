@@ -51,9 +51,11 @@ final class Pane: Identifiable {
         // of long lines use 120 MB in total.
         var options = TerminalOptions.default
         options.scrollback = Pane.scrollbackLines
-        terminal = LocalProcessTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
+        let view = RelayTerminalView(frame: NSRect(x: 0, y: 0, width: 800, height: 500), font: nil, options: options)
+        terminal = view
         host = PaneHostView(terminal: terminal)
         Theme.apply(to: terminal, fontSize: fontSize)
+        view.directoryProvider = { [weak self] in MainActor.assumeIsolated { self?.directory } }
         let proxy = PaneDelegate(pane: self)
         delegateProxy = proxy
         terminal.processDelegate = proxy
@@ -102,6 +104,14 @@ final class Pane: Identifiable {
     /// A notification from `relay notify`, handled like an agent's own.
     func receiveNotification(_ text: String) {
         apply(.notification(title: "", body: PaneDelegate.clean(text)))
+    }
+
+    /// The whole scrollback and screen as plain text.
+    func transcript() -> String {
+        let rows = terminal.terminalContentSnapshot(region: .all)?.rows ?? []
+        var text = rows.map { $0.text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+        while text.last?.isEmpty == true { text.removeLast() }
+        return text.joined(separator: "\n")
     }
 
     /// The last `lines` lines of the screen and scrollback, trailing blanks trimmed.

@@ -17,6 +17,10 @@ public enum CLIAction: Equatable, Sendable {
     /// `relay hook claude|codex [JSON]`: never fails, never blocks the agent.
     case hook(source: String, payload: String?)
     case hooksInstall(agent: String?, write: Bool)
+    case promptList
+    case promptSave(name: String, text: String)
+    case promptSend(name: String, session: String?)
+    case promptRemove(name: String)
 }
 
 public struct CLIUsageError: Error, Equatable, CustomStringConvertible {
@@ -70,6 +74,8 @@ public enum CommandLineParser {
       relay hooks install claude|codex [--write]
           Show (or, with --write, add) the hook config that makes Claude Code
           or Codex report their status to Relay. Hooks do nothing outside Relay.
+      relay prompt list | save NAME TEXT... | send NAME [SESSION] | rm NAME
+          Saved prompts; send types one into a session (also from ⌘K).
       relay folder list | new NAME [-d DIR] | rm NAME
           Sidebar folders that group sessions. A folder linked to DIR starts its
           sessions there. Removing a folder keeps its sessions open.
@@ -224,6 +230,24 @@ public enum CommandLineParser {
                 throw CLIUsageError(message: "relay hooks: Relay has hooks for claude and codex")
             }
             return .hooksInstall(agent: agent, write: args.contains("--write"))
+
+        case "prompt", "prompts":
+            switch args.popFirst() {
+            case nil, "list", "ls": return .promptList
+            case "save", "add":
+                guard let name = args.popFirst() else { throw CLIUsageError(message: "relay prompt save NAME TEXT...") }
+                let text = args.joined(separator: " ")
+                guard !text.isEmpty else { throw CLIUsageError(message: "relay prompt save: missing TEXT") }
+                return .promptSave(name: name, text: text)
+            case "send", "use":
+                guard let name = args.popFirst() else { throw CLIUsageError(message: "relay prompt send NAME [SESSION]") }
+                return .promptSend(name: name, session: args.popFirst() ?? here)
+            case "rm", "remove", "delete":
+                guard let name = args.popFirst() else { throw CLIUsageError(message: "relay prompt rm NAME") }
+                return .promptRemove(name: name)
+            case let other?:
+                throw CLIUsageError(message: "relay prompt: unknown command '\(other)'")
+            }
 
         case "folder", "folders":
             switch args.popFirst() {

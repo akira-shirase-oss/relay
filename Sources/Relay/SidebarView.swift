@@ -9,6 +9,8 @@ struct SidebarView: View {
     var onOpenLauncher: () -> Void
     /// Starts an agent in a folder (in its directory, if it has one).
     var onStartAgent: (Agent, Folder) -> Void
+    var onMergeWorktree: (Session) -> Void = { _ in }
+    var onDiscardWorktree: (Session) -> Void = { _ in }
 
     private enum Renaming: Equatable { case session(Session.ID), folder(Folder.ID) }
     @State private var renaming: Renaming?
@@ -205,6 +207,11 @@ struct SidebarView: View {
                 if session.folderID != nil {
                     Button("Remove from Folder") { store.move(session, to: nil) }
                 }
+            }
+            if session.worktree != nil {
+                Divider()
+                Button("Merge Worktree…") { onMergeWorktree(session) }
+                Button("Discard Worktree…") { onDiscardWorktree(session) }
             }
             Divider()
             Button("Close Session") { store.close(session) }

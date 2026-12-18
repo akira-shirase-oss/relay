@@ -481,3 +481,108 @@ import Testing
         #expect(shell.title == "gpu-1")
     }
 }
+
+@Suite struct FileLinkTests {
+    let files: Set<String> = ["/repo/src/app.ts", "/repo/a b.swift", "/abs/x.rs", NSHomeDirectory() + "/notes.md"]
+    func resolve(_ s: String) -> FileLink? { FileLink.resolve(s, base: "/repo") { files.contains($0) } }
+
+    @Test func resolvesCommonForms() {
+        #expect(resolve("src/app.ts:42:7") == FileLink(path: "/repo/src/app.ts", line: 42, column: 7))
+        #expect(resolve("./src/app.ts:42") == FileLink(path: "/repo/src/app.ts", line: 42, column: nil))
+        #expect(resolve("src/app.ts(12,3)") == FileLink(path: "/repo/src/app.ts", line: 12, column: 3))
+        #expect(resolve("/abs/x.rs") == FileLink(path: "/abs/x.rs", line: nil, column: nil))
+        #expect(resolve("~/notes.md:3")?.line == 3)
+        #expect(resolve("`src/app.ts`,")?.path == "/repo/src/app.ts")
+        #expect(resolve("file:///abs/x.rs")?.path == "/abs/x.rs")
+    }
+
+    @Test func rejectsURLsAndMissingFiles() {
+        #expect(resolve("https://example.com/src/app.ts") == nil)
+        #expect(resolve("src/missing.ts:1") == nil)
+        #expect(resolve("") == nil)
+    }
+
+    @Test func editorArguments() {
+        let link = FileLink(path: "/r/a.ts", line: 4, column: 2)
+        #expect(link.editorArguments(goFlag: true) == ["-g", "/r/a.ts:4:2"])
+        #expect(FileLink(path: "/r/a.ts", line: nil, column: nil).editorArguments(goFlag: false) == ["/r/a.ts"])
+    }
+}
+
+@Suite struct WorktreeReviewTests {
+    let git = Git()
+    let id = ["-c", "user.name=t", "-c", "user.email=t@t"]
+
+    func makeRepo() async throws -> (URL, String) {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("relay-wt-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("app")
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        _ = try await git.run(["init", "-q", "-b", "main"], in: repo.path)
+        try "v1\n".write(to: repo.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        _ = try await git.run(["add", "."], in: repo.path)
+        _ = try await git.run(id + ["commit", "-q", "-m", "base"], in: repo.path)
+        let wt = try await git.createWorktree(repositoryRoot: repo.path, name: "agent")
+        return (base, wt)
+    }
+
+    @Test func mergeBringsCommitsIntoTheMainBranch() async throws {
+        let (base, wt) = try await makeRepo()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try "v2\n".write(toFile: wt + "/a.txt", atomically: true, encoding: .utf8)
+        var info = try await git.worktreeInfo(wt)
+        #expect(info.uncommittedFiles == 1)
+        await #expect(throws: GitError.self) { try await git.mergeWorktree(info) }
+        _ = try await git.run(id + ["commit", "-qam", "agent work"], in: wt)
+        info = try await git.worktreeInfo(wt)
+        #expect(info.branch == "relay/agent" && info.targetBranch == "main" && info.commitsAhead == 1)
+        let message = try await git.mergeWorktree(info)
+        #expect(message.contains("Merged 1 commit"))
+        let main = base.appendingPathComponent("app/a.txt").path
+        #expect(try String(contentsOfFile: main, encoding: .utf8) == "v2\n")
+    }
+
+    @Test func conflictingMergeIsAbortedCleanly() async throws {
+        let (base, wt) = try await makeRepo()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let main = base.appendingPathComponent("app").path
+        try "agent\n".write(toFile: wt + "/a.txt", atomically: true, encoding: .utf8)
+        _ = try await git.run(id + ["commit", "-qam", "agent"], in: wt)
+        try "human\n".write(toFile: main + "/a.txt", atomically: true, encoding: .utf8)
+        _ = try await git.run(id + ["commit", "-qam", "human"], in: main)
+        let info = try await git.worktreeInfo(wt)
+        await #expect(throws: GitError.self) { try await git.mergeWorktree(info) }
+        #expect(try await git.run(["status", "--porcelain"], in: main).isEmpty, "merge aborted, tree clean")
+        #expect(try String(contentsOfFile: main + "/a.txt", encoding: .utf8) == "human\n")
+    }
+
+    @Test func discardRemovesFolderAndBranch() async throws {
+        let (base, wt) = try await makeRepo()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let info = try await git.worktreeInfo(wt)
+        try await git.discardWorktree(info)
+        #expect(!FileManager.default.fileExists(atPath: wt))
+        let branches = try await git.run(["branch", "--list", "relay/*"], in: info.mainRoot)
+        #expect(branches.isEmpty)
+    }
+}
+
+@Suite struct PromptLibraryTests {
+    @Test func saveReplacesByNameAndSorts() throws {
+        var list = try PromptLibrary.saving(SavedPrompt(name: "Review", text: "review the diff"), into: [])
+        list = try PromptLibrary.saving(SavedPrompt(name: "add tests", text: "write tests"), into: list)
+        list = try PromptLibrary.saving(SavedPrompt(name: "review", text: "review for security"), into: list)
+        #expect(list.map(\.name) == ["add tests", "review"])
+        #expect(PromptLibrary.find("REVIEW", in: list)?.text == "review for security")
+        #expect(throws: WorkflowError.self) { try PromptLibrary.saving(SavedPrompt(name: " ", text: "x"), into: []) }
+        #expect(throws: WorkflowError.self) { try PromptLibrary.saving(SavedPrompt(name: "x", text: "  "), into: []) }
+    }
+
+    @Test func roundTripsAndParses() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-prompts-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try PromptLibrary.save([SavedPrompt(name: "a", text: "b")], to: url)
+        #expect(PromptLibrary.load(from: url) == [SavedPrompt(name: "a", text: "b")])
+        #expect(try CommandLineParser.parse(["prompt", "save", "tests", "write", "tests"]) == .promptSave(name: "tests", text: "write tests"))
+        #expect(try CommandLineParser.parse(["prompt", "send", "tests"], environment: ["RELAY_SESSION_ID": "s"]) == .promptSend(name: "tests", session: "s"))
+    }
+}

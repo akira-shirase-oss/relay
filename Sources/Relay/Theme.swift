@@ -36,11 +36,20 @@ enum Theme {
     /// Metal is used only for panes on screen: each Metal view keeps ~25 MB
     /// of GPU buffers, while a hidden pane on Core Text costs ~1.4 MB
     /// (measured with 10 sessions: 290 MB all-Metal vs 65 MB all-Core-Text).
-    static let metalAllowed = ProcessInfo.processInfo.environment["RELAY_RENDERER"] != "coretext"
+    /// View ▸ GPU Rendering. Off saves the ~20–30 MB of frame buffers the
+    /// visible Metal view needs, at the cost of slower drawing of floods.
+    @MainActor static var gpuRendering: Bool {
+        get {
+            ProcessInfo.processInfo.environment["RELAY_RENDERER"] != "coretext"
+                && (AppDefaults.shared.object(forKey: "gpuRendering") as? Bool ?? true)
+        }
+        set { AppDefaults.shared.set(newValue, forKey: "gpuRendering") }
+    }
 
     @MainActor static func setVisible(_ visible: Bool, _ view: TerminalView) {
-        guard metalAllowed else { return }
-        do { try view.setUseMetal(visible) } catch { NSLog("Relay: Metal unavailable, using Core Text: \(error)") }
+        let metal = visible && gpuRendering
+        guard metal != view.isUsingMetalRenderer else { return }
+        do { try view.setUseMetal(metal) } catch { NSLog("Relay: Metal unavailable, using Core Text: \(error)") }
     }
 
     @MainActor static func apply(to view: TerminalView, fontSize: CGFloat) {

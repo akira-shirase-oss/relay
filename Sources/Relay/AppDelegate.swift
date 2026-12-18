@@ -6,6 +6,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let store = SessionStore()
     private var windowController: MainWindowController!
     private var controlServer: ControlServer?
+    private var hotKey: GlobalHotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -23,6 +24,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         do { try server.start(); controlServer = server } catch { NSLog("Relay: relay command disabled: \(error)") }
 
         windowController = MainWindowController(store: store)
+        hotKey = GlobalHotKey { [weak self] in
+            guard let self else { return }
+            if NSApp.isActive, self.windowController.window?.isKeyWindow == true {
+                NSApp.hide(nil)
+            } else {
+                NSApp.activate()
+                self.windowController.window?.makeKeyAndOrderFront(nil)
+                self.windowController.focusTerminal()
+            }
+        }
         windowController.showWindow(nil)
         // An optional directory argument opens the first session there.
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
@@ -64,6 +75,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func closeSession(_ sender: Any?) { if let s = store.selected { store.close(s) } }
     @objc func zoomPane(_ sender: Any?) { store.toggleZoom() }
     @objc func runAgain(_ sender: Any?) { if let s = store.selected { store.runAgain(s) } }
+    @objc func exportTranscript(_ sender: Any?) { windowController.exportTranscript() }
+    @objc func toggleGPU(_ sender: Any?) {
+        Theme.gpuRendering.toggle()
+        windowController.reloadContent()
+    }
     @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
@@ -85,6 +101,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(toggleGPU(_:)):
+            item.state = Theme.gpuRendering ? .on : .off
+            item.toolTip = "Smoother drawing of heavy output; off saves about 20–30 MB"
+            return true
         case #selector(toggleRestore(_:)):
             item.state = store.restoreEnabled ? .on : .off
             return true
@@ -140,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item(shell, "Split Down", #selector(splitDown(_:)), "d", [.command, .shift])
         item(shell, "Zoom Pane", #selector(zoomPane(_:)), "\r", [.command, .shift])
         item(shell, "Run Again", #selector(runAgain(_:)), "r", [.command, .shift])
+        item(shell, "Export Transcript…", #selector(exportTranscript(_:)), "e", [.command, .shift])
         shell.addItem(.separator())
         item(shell, "Close Pane", #selector(closePane(_:)), "w")
         item(shell, "Close Session", #selector(closeSession(_:)), "w", [.command, .shift])
@@ -167,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item(view, "Bigger", #selector(biggerFont(_:)), "+").isHidden = true
         item(view, "Smaller", #selector(smallerFont(_:)), "-")
         item(view, "Actual Size", #selector(resetFont(_:)), "0")
+        item(view, "GPU Rendering", #selector(toggleGPU(_:)), "")
         view.addItem(.separator())
         item(view, "Previous Prompt", #selector(previousPrompt(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!))
         item(view, "Next Prompt", #selector(nextPrompt(_:)), String(UnicodeScalar(NSDownArrowFunctionKey)!))

@@ -59,6 +59,7 @@ final class ContentViewController: NSViewController {
         }
         let shownIDs = Set(shown.map(\.id))
         for pane in visiblePanes where !shownIDs.contains(pane.id) { Theme.setVisible(false, pane.terminal) }
+        // Also covers turning GPU rendering off: visible panes go to Core Text.
         for pane in shown { Theme.setVisible(true, pane.terminal) }
         visiblePanes = shown
     }

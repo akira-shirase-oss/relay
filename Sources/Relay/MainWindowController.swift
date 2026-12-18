@@ -35,7 +35,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             onOpenLauncher: { [weak self] in self?.showPalette() },
             onStartAgent: { [weak self] agent, folder in
                 self?.store.newSession(in: folder.directory, command: agent.command, folder: .folder(folder.id))
-            }))
+            },
+            onMergeWorktree: { [weak self] in self?.mergeWorktree(of: $0) },
+            onDiscardWorktree: { [weak self] in self?.discardWorktree(of: $0) }))
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 360
@@ -142,6 +144,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         palette.toggle(over: window)
     }
 
+    func reloadContent() { content.reload() }
+
     func focusTerminal() {
         content.focusSelectedPane()
     }
@@ -174,6 +178,70 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self.showError("Could not create a worktree: \(error)")
             }
         }
+    }
+
+    /// Saves the focused pane's whole scrollback as Markdown.
+    func exportTranscript() {
+        guard let session = store.selected, let pane = session.focusedPane, let window else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = Git.slug(session.title).isEmpty ? "transcript.md" : Git.slug(session.title) + ".md"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            let header = "# \(session.title)\n\n" + (pane.directory.map { "Directory: `\($0)`  \n" } ?? "")
+                + "Exported: \(Date().formatted())\n\n"
+            let body = "```text\n" + pane.transcript().replacingOccurrences(of: "```", with: "ʼʼʼ") + "\n```\n"
+            do { try (header + body).write(to: url, atomically: true, encoding: .utf8) } catch { self.showError("\(error)") }
+        }
+    }
+
+    /// Merge an agent's worktree into the main branch, after a summary.
+    func mergeWorktree(of session: Session) {
+        guard let path = session.worktree else { return }
+        Task {
+            let git = Git()
+            do {
+                let info = try await git.worktreeInfo(path)
+                guard self.confirm("Merge \(info.branch) into \(info.targetBranch)?",
+                                   "\(info.commitsAhead) commit(s) will be merged into \(info.mainRoot). A conflicting merge is aborted and changes nothing.",
+                                   button: "Merge") else { return }
+                let message = try await git.mergeWorktree(info)
+                self.showError(message)
+            } catch {
+                self.showError("\(error)")
+            }
+        }
+    }
+
+    /// Delete an agent's worktree and branch, after saying what is lost.
+    func discardWorktree(of session: Session) {
+        guard let path = session.worktree else { return }
+        Task {
+            let git = Git()
+            do {
+                let info = try await git.worktreeInfo(path)
+                var lost: [String] = []
+                if info.uncommittedFiles > 0 { lost.append("\(info.uncommittedFiles) uncommitted file(s)") }
+                if info.commitsAhead > 0 { lost.append("\(info.commitsAhead) unmerged commit(s)") }
+                let detail = "Deletes \(path) and the branch \(info.branch)."
+                    + (lost.isEmpty ? " Nothing unmerged will be lost." : " This loses \(lost.joined(separator: " and ")) and cannot be undone.")
+                guard self.confirm("Discard this worktree?", detail, button: "Discard", destructive: true) else { return }
+                self.store.close(session)
+                try await git.discardWorktree(info)
+            } catch {
+                self.showError("\(error)")
+            }
+        }
+    }
+
+    private func confirm(_ title: String, _ detail: String, button: String, destructive: Bool = false) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = detail
+        let ok = alert.addButton(withTitle: button)
+        ok.hasDestructiveAction = destructive
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func runWorkflow(_ entry: WorkflowLibrary.Entry, from directory: String?) {
@@ -244,6 +312,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                     self?.store.newSession(command: SSH.command(host: host, remote: agent.command))
                 })
             }
+        }
+        // Saved prompts, typed into the focused session.
+        for prompt in PromptLibrary.load(from: PromptLibrary.url()) {
+            items.append(PaletteItem(id: "prompt-\(prompt.name)", kind: .action, title: "Send prompt: \(prompt.name)",
+                                     subtitle: String(prompt.text.prefix(80)), symbol: "text.bubble", shortcut: nil) { [weak self] _ in
+                self?.store.selected?.focusedPane?.send(command: prompt.text)
+                self?.focusTerminal()
+            })
         }
         let actions: [(String, String, String?, () -> Void)] = [
             ("Jump to session that needs you", "bell", "⌘J", { [weak self] in self?.store.selectNextNeedingAttention() }),

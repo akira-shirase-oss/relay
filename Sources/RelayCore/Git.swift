@@ -125,6 +125,62 @@ public struct Git: Sendable {
         return path
     }
 
+    /// Facts about a worktree Relay created, for the review step.
+    public struct WorktreeInfo: Equatable, Sendable {
+        public var path: String
+        /// The main checkout the worktree belongs to.
+        public var mainRoot: String
+        /// The worktree's branch, e.g. relay/claude-1218-1405.
+        public var branch: String
+        /// The branch checked out in the main checkout (the merge target).
+        public var targetBranch: String
+        public var uncommittedFiles: Int
+        public var commitsAhead: Int
+    }
+
+    public func worktreeInfo(_ path: String) async throws -> WorktreeInfo {
+        let common = try await run(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: path)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let mainRoot = URL(fileURLWithPath: common).deletingLastPathComponent().path
+        guard let branch = await self.branch(in: path), let target = await self.branch(in: mainRoot) else {
+            throw GitError(message: "Could not read the branches of \(path).")
+        }
+        let status = try await run(["status", "--porcelain"], in: path)
+        let ahead = try await run(["rev-list", "--count", "\(target)..\(branch)"], in: mainRoot)
+        return WorktreeInfo(path: path, mainRoot: mainRoot, branch: branch, targetBranch: target,
+                            uncommittedFiles: status.split(separator: "\n").count,
+                            commitsAhead: Int(ahead.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+    }
+
+    /// Merges the worktree's branch into the main checkout's current branch.
+    /// Refuses when the worktree has uncommitted changes (they would not be
+    /// merged) or the main checkout is not clean. A conflicting merge is
+    /// aborted, leaving everything as it was.
+    public func mergeWorktree(_ info: WorktreeInfo) async throws -> String {
+        guard info.uncommittedFiles == 0 else {
+            throw GitError(message: "The worktree has \(info.uncommittedFiles) uncommitted file(s); commit them first.")
+        }
+        let mainStatus = try await run(["status", "--porcelain", "--untracked-files=no"], in: info.mainRoot)
+        guard mainStatus.isEmpty else {
+            throw GitError(message: "\(info.mainRoot) has uncommitted changes; commit or stash them first.")
+        }
+        guard info.commitsAhead > 0 else { return "Nothing to merge: \(info.branch) has no new commits." }
+        do {
+            _ = try await run(["merge", "--no-ff", "--no-edit", info.branch], in: info.mainRoot)
+        } catch {
+            _ = try? await run(["merge", "--abort"], in: info.mainRoot)
+            throw GitError(message: "The merge had conflicts and was aborted; nothing changed. Merge \(info.branch) by hand.")
+        }
+        return "Merged \(info.commitsAhead) commit(s) from \(info.branch) into \(info.targetBranch)."
+    }
+
+    /// Removes the worktree folder and deletes its branch. Uncommitted work
+    /// and unmerged commits in it are lost; the caller confirms first.
+    public func discardWorktree(_ info: WorktreeInfo) async throws {
+        _ = try await run(["worktree", "remove", "--force", info.path], in: info.mainRoot)
+        _ = try await run(["branch", "-D", info.branch], in: info.mainRoot)
+    }
+
     public static func worktreePath(repositoryRoot root: String, slug: String) -> String {
         let url = URL(fileURLWithPath: root)
         let repoName = url.lastPathComponent

@@ -163,6 +163,33 @@ case .hooksInstall(let agent, let write):
     }
     if !write { print("\nRun with --write to add these (a backup of each file is kept).") }
 
+case .promptList:
+    let prompts = PromptLibrary.load(from: PromptLibrary.url())
+    if prompts.isEmpty { print("No saved prompts. Save one with `relay prompt save NAME TEXT`.") }
+    for p in prompts { print("\(p.name)\t\(p.text.split(whereSeparator: \.isNewline).first ?? "")") }
+
+case .promptSave(let name, let text):
+    let url = PromptLibrary.url()
+    do {
+        try PromptLibrary.save(try PromptLibrary.saving(SavedPrompt(name: name, text: text), into: PromptLibrary.load(from: url)), to: url)
+        print("saved prompt \(name)")
+    } catch { fail("relay: \(error)") }
+
+case .promptRemove(let name):
+    let url = PromptLibrary.url()
+    let prompts = PromptLibrary.load(from: url)
+    guard PromptLibrary.find(name, in: prompts) != nil else { fail("relay: no prompt named \(name)") }
+    do { try PromptLibrary.save(prompts.filter { $0.name.lowercased() != name.lowercased() }, to: url) } catch { fail("relay: \(error)") }
+    print("removed prompt \(name)")
+
+case .promptSend(let name, let session):
+    guard let prompt = PromptLibrary.find(name, in: PromptLibrary.load(from: PromptLibrary.url())) else {
+        fail("relay: no prompt named \(name)")
+    }
+    guard let session else { fail("relay prompt send: which session?") }
+    _ = call(ControlRequest(command: .send, session: session, text: prompt.text))
+    print("sent \(prompt.name)")
+
 case .workflowHelp:
     print(CommandLineParser.workflowUsage)
 
