@@ -436,6 +436,12 @@ extension SessionStore {
             .appendingPathComponent("Relay/sessions.json")
     }()
 
+    /// Relay ▸ Resume Agent Conversations at Launch (on by default).
+    var resumeAgents: Bool {
+        get { AppDefaults.shared.object(forKey: "resumeAgents") as? Bool ?? true }
+        set { AppDefaults.shared.set(newValue, forKey: "resumeAgents") }
+    }
+
     var restoreEnabled: Bool {
         get { AppDefaults.shared.object(forKey: "restoreSessions") as? Bool ?? true }
         set {
@@ -452,6 +458,7 @@ extension SessionStore {
                             openedBy: session.openedBy, worktree: session.worktree,
                             scrollback: session.focusedPane?.screenText(lines: SessionArchive.maximumLines) ?? "",
                             wasSelected: session.id == selectedID)
+                .withResume(session.focusedPane?.resumeCommand)
         }
         do { try SessionArchive(sessions: snapshots).save(to: url) } catch { NSLog("Relay: could not save sessions: \(error)") }
     }
@@ -465,7 +472,10 @@ extension SessionStore {
         for snapshot in archive.sessions {
             let folder: FolderChoice = snapshot.folderID.map { id in folders.contains { $0.id == id } ? .folder(id) : .none } ?? .none
             let directory = snapshot.directory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
-            let session = newSession(in: directory, command: nil, title: snapshot.title, worktree: snapshot.worktree,
+            // An agent conversation is resumed (same context); any other
+            // command is never re-run on its own.
+            let resume = resumeAgents ? snapshot.resumeCommand : nil
+            let session = newSession(in: directory, command: resume, title: snapshot.title, worktree: snapshot.worktree,
                                      openedBy: snapshot.openedBy, select: false, folder: folder,
                                      preamble: SessionArchive.restoredBanner(snapshot, savedAt: archive.savedAt))
             session.launchCommand = snapshot.launchCommand
@@ -635,7 +645,8 @@ extension SessionStore {
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
                 return .failure("no session \(request.session ?? "")")
             }
-            guard pane.report(state: request.state ?? "", reason: request.text, agent: request.agent) else {
+            guard pane.report(state: request.state ?? "", reason: request.text, agent: request.agent,
+                              conversation: request.conversation) else {
                 return .failure("unknown state \(request.state ?? "")")
             }
             updateBadge()
@@ -814,7 +825,7 @@ extension SessionStore {
 
         case .context:
             guard let sender, let pane = sender.focusedPane else { return ControlResponse() }
-            if let state = request.state { _ = pane.report(state: state, reason: nil, agent: request.agent) }
+            _ = pane.report(state: request.state ?? "", reason: nil, agent: request.agent, conversation: request.conversation)
             let b = board(key)
             let text = b.context(for: sender.shortID, folder: folderName(forKey: key))
             let unread = b.unread(for: sender.shortID)

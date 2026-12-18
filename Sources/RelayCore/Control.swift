@@ -47,6 +47,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var recipients: String?
     /// For `message`: also type it into a recipient that is waiting for input.
     public var deliver: Bool?
+    /// For `status`/`context`: the agent's conversation id, for resuming.
+    public var conversation: String?
     /// For `inbox`: leave the messages unread.
     public var peek: Bool?
 

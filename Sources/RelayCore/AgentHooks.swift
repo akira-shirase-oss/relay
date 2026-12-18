@@ -17,29 +17,53 @@ public enum AgentHooks {
         /// Code's UserPromptSubmit and SessionStart): the hook then prints the
         /// folder's board and unread messages for it.
         public var wantsContext = false
+        /// The agent's own conversation id (Claude Code's `session_id`),
+        /// used to resume the same conversation after Relay restarts.
+        public var conversation: String? = nil
+    }
+
+    /// A conversation id safe to put in a command line: letters, digits,
+    /// dashes and underscores, 8–100 characters.
+    public static func safeConversationID(_ raw: Any?) -> String? {
+        guard let id = raw as? String, (8...100).contains(id.count),
+              id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
+        return id
+    }
+
+    /// The command that reopens an agent's conversation, if Relay knows how.
+    public static func resumeCommand(agent: String, conversation: String?) -> String? {
+        switch agent {
+        case "claude": conversation.flatMap(safeConversationID).map { "claude --resume \($0)" }
+        case "codex": "codex resume --last"
+        default: nil
+        }
     }
 
     public static func claude(_ json: Data) -> Report? {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let event = object["hook_event_name"] as? String else { return nil }
         let message = (object["message"] as? String).map { String($0.prefix(200)) }
+        let conversation = safeConversationID(object["session_id"])
+        var report: Report?
         switch event {
         case "UserPromptSubmit":
-            return Report(state: "working", reason: nil, agent: "claude", wantsContext: true)
+            report = Report(state: "working", reason: nil, agent: "claude", wantsContext: true)
         case "SessionStart":
-            return Report(state: "", reason: nil, agent: "claude", wantsContext: true)
+            report = Report(state: "", reason: nil, agent: "claude", wantsContext: true)
         case "PostToolUse":
-            return Report(state: "working", reason: nil, agent: "claude")
+            report = Report(state: "working", reason: nil, agent: "claude")
         case "Notification":
-            return Report(state: "waiting", reason: message ?? "Needs you", agent: "claude")
+            report = Report(state: "waiting", reason: message ?? "Needs you", agent: "claude")
         case "Stop":
             // Claude's own last words for the turn, first line.
             let last = (object["last_assistant_message"] as? String)?
                 .split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) }
-            return Report(state: "done", reason: last ?? "Turn finished", agent: "claude")
+            report = Report(state: "done", reason: last ?? "Turn finished", agent: "claude")
         default:
-            return nil
+            report = nil
         }
+        report?.conversation = conversation
+        return report
     }
 
     public static func codex(_ json: Data) -> Report? {

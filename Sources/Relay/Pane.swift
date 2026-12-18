@@ -94,7 +94,14 @@ final class Pane: Identifiable {
     }
 
     /// Exact status from an agent hook (`relay hook`, `relay status`).
-    func report(state: String, reason: String?, agent: String?) -> Bool {
+    /// The command that resumes this pane's agent conversation, once known.
+    private(set) var resumeCommand: String?
+
+    func report(state: String, reason: String?, agent: String?, conversation: String? = nil) -> Bool {
+        if let agent, let resume = AgentHooks.resumeCommand(agent: agent, conversation: conversation) {
+            resumeCommand = resume
+        }
+        if state.isEmpty { return true } // SessionStart: only the conversation id
         guard let status = AgentHooks.status(state: state, reason: reason.map(PaneDelegate.clean)) else { return false }
         let hint = agent.flatMap { name in AgentCatalog.known.first { $0.command == name } }
         apply(.reported(status, agent: hint))
@@ -143,6 +150,8 @@ final class Pane: Identifiable {
             apply(.commandStarted(line, at: at))
         case .commandEnd(let code):
             let wasRunning = tracker.blocks.last?.isRunning == true
+            // The agent was quit: nothing to resume after a restart.
+            if wasRunning, tracker.blocks.last?.agent != nil { resumeCommand = nil }
             apply(.commandFinished(exitCode: code, at: at))
             if wasRunning { onCommandFinished?(self) }
         }

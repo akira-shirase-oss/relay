@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowController.reloadContent()
     }
     @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
+    @objc func toggleResume(_ sender: Any?) { store.resumeAgents.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
     @objc func toggleOverview(_ sender: Any?) { windowController.toggleOverview() }
@@ -109,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             item.state = Theme.gpuRendering ? .on : .off
             item.toolTip = "Smoother drawing of heavy output; off saves about 20–30 MB"
             return true
+        case #selector(toggleResume(_:)):
+            item.state = store.resumeAgents ? .on : .off
+            return store.restoreEnabled
         case #selector(toggleRestore(_:)):
             item.state = store.restoreEnabled ? .on : .off
             return true
@@ -145,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         app.addItem(withTitle: "About Relay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Restore Sessions at Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Resume Agent Conversations", action: #selector(toggleResume(_:)), keyEquivalent: "")
         app.addItem(.separator())
         let services = NSMenu()
         app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services

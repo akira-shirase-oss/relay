@@ -89,17 +89,19 @@ case .hook(let source, let payload):
         if report.wantsContext {
             // Report status and fetch the folder's board in one round trip;
             // Claude adds the printed text to what it sees for this prompt.
-            let reply = try? ControlSocket.send(ControlRequest(command: .context, session: session,
-                                                               state: report.state.isEmpty ? nil : report.state,
-                                                               agent: report.agent), to: socketPath, timeout: 2)
+            var request = ControlRequest(command: .context, session: session,
+                                         state: report.state.isEmpty ? nil : report.state, agent: report.agent)
+            request.conversation = report.conversation
+            let reply = try? ControlSocket.send(request, to: socketPath, timeout: 2)
             if let context = reply?.text, !context.isEmpty {
                 let event = report.state.isEmpty ? "SessionStart" : "UserPromptSubmit"
                 print(AgentHooks.claudeContextOutput(event: event, context: context))
             }
         } else {
-            _ = try? ControlSocket.send(ControlRequest(command: .status, session: session, text: report.reason,
-                                                       state: report.state, agent: report.agent),
-                                        to: socketPath, timeout: 2)
+            var request = ControlRequest(command: .status, session: session, text: report.reason,
+                                         state: report.state, agent: report.agent)
+            request.conversation = report.conversation
+            _ = try? ControlSocket.send(request, to: socketPath, timeout: 2)
         }
     }
     exit(0)

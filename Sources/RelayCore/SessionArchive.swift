@@ -13,6 +13,9 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
     /// Plain text of the last lines of output.
     public var scrollback: String
     public var wasSelected: Bool
+    /// Reopens the agent's conversation (`claude --resume <id>`), run on
+    /// restore so the agent continues with its full context.
+    public var resumeCommand: String?
 
     public init(title: String?, directory: String?, launchCommand: String?, folderID: UUID?, openedBy: String?,
                 worktree: String?, scrollback: String, wasSelected: Bool) {
@@ -24,6 +27,14 @@ public struct SessionSnapshot: Codable, Equatable, Sendable {
         self.worktree = worktree
         self.scrollback = scrollback
         self.wasSelected = wasSelected
+    }
+}
+
+public extension SessionSnapshot {
+    func withResume(_ command: String?) -> SessionSnapshot {
+        var copy = self
+        copy.resumeCommand = command
+        return copy
     }
 }
 
@@ -79,7 +90,9 @@ public struct SessionArchive: Codable, Equatable, Sendable {
         }
         let when = savedAt.formatted(date: .abbreviated, time: .shortened)
         out += "\u{1B}[2m── restored from \(when)"
-        if let command = snapshot.launchCommand {
+        if let resume = snapshot.resumeCommand {
+            out += " · resuming the conversation: \(resume)"
+        } else if let command = snapshot.launchCommand {
             let short = command.count > 60 ? String(command.prefix(59)) + "…" : command
             out += " · was running: \(short) (Session ▸ Run Again)"
         }

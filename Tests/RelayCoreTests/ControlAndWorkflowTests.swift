@@ -586,3 +586,36 @@ import Testing
         #expect(try CommandLineParser.parse(["prompt", "send", "tests"], environment: ["RELAY_SESSION_ID": "s"]) == .promptSend(name: "tests", session: "s"))
     }
 }
+
+@Suite struct ResumeTests {
+    @Test func conversationIdsAreValidatedBeforeUse() {
+        #expect(AgentHooks.safeConversationID("3f2a9c1e-77b4-4e0a-9d6f-1b2c3d4e5f60") != nil)
+        #expect(AgentHooks.safeConversationID("abc") == nil, "too short")
+        #expect(AgentHooks.safeConversationID("abcd1234; rm -rf ~") == nil, "no shell characters")
+        #expect(AgentHooks.safeConversationID("abcd1234$(id)") == nil)
+        #expect(AgentHooks.safeConversationID(42) == nil)
+    }
+
+    @Test func claudeReportsCarryTheConversation() {
+        let r = AgentHooks.claude(Data(#"{"hook_event_name":"Stop","session_id":"3f2a9c1e-77b4-4e0a","last_assistant_message":"done"}"#.utf8))
+        #expect(r?.conversation == "3f2a9c1e-77b4-4e0a")
+        let bad = AgentHooks.claude(Data(#"{"hook_event_name":"Stop","session_id":"x;reboot"}"#.utf8))
+        #expect(bad?.conversation == nil)
+    }
+
+    @Test func resumeCommands() {
+        #expect(AgentHooks.resumeCommand(agent: "claude", conversation: "3f2a9c1e-77b4") == "claude --resume 3f2a9c1e-77b4")
+        #expect(AgentHooks.resumeCommand(agent: "claude", conversation: nil) == nil)
+        #expect(AgentHooks.resumeCommand(agent: "claude", conversation: "bad id;x") == nil)
+        #expect(AgentHooks.resumeCommand(agent: "codex", conversation: nil) == "codex resume --last")
+        #expect(AgentHooks.resumeCommand(agent: "aider", conversation: "abcdefgh") == nil)
+    }
+
+    @Test func archiveKeepsTheResumeCommand() throws {
+        let s = SessionSnapshot(title: nil, directory: "/x", launchCommand: "claude", folderID: nil, openedBy: nil,
+                                worktree: nil, scrollback: "", wasSelected: true).withResume("claude --resume 3f2a9c1e")
+        let data = try JSONEncoder().encode(SessionArchive(sessions: [s]))
+        #expect(try JSONDecoder().decode(SessionArchive.self, from: data).sessions.first?.resumeCommand == "claude --resume 3f2a9c1e")
+        #expect(SessionArchive.restoredBanner(s, savedAt: Date()).contains("resuming the conversation"))
+    }
+}
