@@ -89,6 +89,14 @@ final class Pane: Identifiable {
         }
     }
 
+    /// Exact status from an agent hook (`relay hook`, `relay status`).
+    func report(state: String, reason: String?, agent: String?) -> Bool {
+        guard let status = AgentHooks.status(state: state, reason: reason.map(PaneDelegate.clean)) else { return false }
+        let hint = agent.flatMap { name in AgentCatalog.known.first { $0.command == name } }
+        apply(.reported(status, agent: hint))
+        return true
+    }
+
     /// A notification from `relay notify`, handled like an agent's own.
     func receiveNotification(_ text: String) {
         apply(.notification(title: "", body: PaneDelegate.clean(text)))

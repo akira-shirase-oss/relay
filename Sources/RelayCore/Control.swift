@@ -6,7 +6,7 @@ import Foundation
 
 public struct ControlRequest: Codable, Equatable, Sendable {
     public enum Command: String, Codable, Sendable {
-        case new, list, read, send, focus, notify, close, run, folders, newFolder, removeFolder
+        case new, list, read, send, focus, notify, close, run, folders, newFolder, removeFolder, status
     }
 
     public var command: Command
@@ -34,11 +34,15 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     /// For `new` and `run`: the sidebar folder to put sessions in (created
     /// if missing). For the folder commands: the folder's name.
     public var folder: String?
+    /// For `status`: "working", "waiting" or "done".
+    public var state: String?
+    /// For `status`: the agent's command name, when Relay could not tell.
+    public var agent: String?
 
     public init(command: Command, session: String? = nil, directory: String? = nil, title: String? = nil,
                 text: String? = nil, lines: Int? = nil, focus: Bool? = nil, parent: String? = nil,
                 force: Bool? = nil, workflow: Workflow? = nil, folder: String? = nil,
-                workingDirectory: String? = nil) {
+                workingDirectory: String? = nil, state: String? = nil, agent: String? = nil) {
         self.command = command
         self.session = session
         self.directory = directory
@@ -51,6 +55,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.workflow = workflow
         self.folder = folder
         self.workingDirectory = workingDirectory
+        self.state = state
+        self.agent = agent
     }
 }
 

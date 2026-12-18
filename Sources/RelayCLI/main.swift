@@ -54,7 +54,7 @@ case .request(let request, let json):
         print(CommandLineParser.table(response.sessions ?? []))
     case .read:
         print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
-    case .send, .focus, .notify, .run:
+    case .send, .focus, .notify, .run, .status:
         break
     case .folders:
         let folders = response.folders ?? []
@@ -67,6 +67,85 @@ case .request(let request, let json):
     case .close:
         if let s = response.session { print("closed \(s.id)") }
     }
+
+case .hook(let source, let payload):
+    // Called by the agent on every event: it must be quick and must never
+    // fail, or the agent would show hook errors. Outside Relay it does nothing.
+    guard let session = environment["RELAY_SESSION_ID"] else { exit(0) }
+    let report: AgentHooks.Report?
+    switch source {
+    case "claude":
+        report = AgentHooks.claude(FileHandle.standardInput.readDataToEndOfFile().prefix(1 << 20))
+    case "codex":
+        report = payload.flatMap { AgentHooks.codex(Data($0.utf8)) }
+    default:
+        report = nil
+    }
+    if let report {
+        _ = try? ControlSocket.send(ControlRequest(command: .status, session: session, text: report.reason,
+                                                   state: report.state, agent: report.agent),
+                                    to: socketPath, timeout: 2)
+    }
+    exit(0)
+
+case .hooksInstall(let agent, let write):
+    // The real binary, not a symlink, so the hook works whatever PATH the agent has.
+    let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
+    let path = me.hasPrefix("/") ? me : (FileManager.default.currentDirectoryPath + "/" + me)
+    let claudeDir = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
+        ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
+    let claudeSettings = claudeDir.appendingPathComponent("settings.json")
+    let codexConfig = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/config.toml")
+
+    func backup(_ url: URL) throws {
+        let copy = url.appendingPathExtension("relay-backup")
+        try? FileManager.default.removeItem(at: copy)
+        try FileManager.default.copyItem(at: url, to: copy)
+        print("  backup: \(copy.path)")
+    }
+
+    if agent == nil || agent == "claude" {
+        print("Claude Code (\(claudeSettings.path)): hooks for \(AgentHooks.claudeEvents.joined(separator: ", ")) running")
+        print("  \(path) hook claude")
+        if write {
+            do {
+                let data = (try? Data(contentsOf: claudeSettings)) ?? Data("{}".utf8)
+                guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    fail("relay: \(claudeSettings.path) is not a JSON object; not changed")
+                }
+                if let merged = AgentHooks.mergeClaudeSettings(settings, command: "\(path) hook claude") {
+                    if FileManager.default.fileExists(atPath: claudeSettings.path) { try backup(claudeSettings) }
+                    try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+                    let out = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+                    try out.write(to: claudeSettings, options: .atomic)
+                    print("  added. New Claude Code sessions report their status to Relay.")
+                } else {
+                    print("  already installed.")
+                }
+            } catch {
+                fail("relay: could not update \(claudeSettings.path): \(error.localizedDescription)")
+            }
+        }
+    }
+    if agent == nil || agent == "codex" {
+        print("Codex (\(codexConfig.path)): notify = [\"\(path)\", \"hook\", \"codex\"]")
+        if write {
+            do {
+                let toml = (try? String(contentsOf: codexConfig, encoding: .utf8)) ?? ""
+                if let merged = try AgentHooks.mergeCodexConfig(toml, relayPath: path) {
+                    if FileManager.default.fileExists(atPath: codexConfig.path) { try backup(codexConfig) }
+                    try FileManager.default.createDirectory(at: codexConfig.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try merged.write(to: codexConfig, atomically: true, encoding: .utf8)
+                    print("  added. New Codex sessions report finished turns to Relay.")
+                } else {
+                    print("  already installed.")
+                }
+            } catch {
+                fail("relay: \(error)")
+            }
+        }
+    }
+    if !write { print("\nRun with --write to add these (a backup of each file is kept).") }
 
 case .workflowHelp:
     print(CommandLineParser.workflowUsage)

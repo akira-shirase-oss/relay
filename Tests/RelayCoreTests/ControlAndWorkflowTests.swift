@@ -216,3 +216,95 @@ import Testing
         #expect(Folders.decode(nil).isEmpty)
     }
 }
+
+@Suite struct AgentHookTests {
+    func claude(_ json: String) -> AgentHooks.Report? { AgentHooks.claude(Data(json.utf8)) }
+
+    @Test func claudeEventsMapToStates() {
+        #expect(claude(#"{"hook_event_name":"UserPromptSubmit","prompt":"fix it"}"#)?.state == "working")
+        #expect(claude(#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#)
+                == .init(state: "waiting", reason: "Claude needs your permission to use Bash", agent: "claude"))
+        #expect(claude(#"{"hook_event_name":"Stop"}"#)?.state == "done")
+        #expect(claude(#"{"hook_event_name":"SessionStart"}"#) == nil)
+        #expect(claude("not json") == nil)
+        #expect(claude(#"{"message":"x"}"#) == nil)
+    }
+
+    @Test func finishedTurnsKeepTheAgentsSummary() {
+        #expect(AgentHooks.status(state: "done", reason: "Refactor done") == .blocked(reason: "Refactor done"))
+        #expect(AgentHooks.status(state: "done", reason: "Turn finished") == .done)
+        #expect(AgentHooks.status(state: "done", reason: nil) == .done)
+        #expect(AgentHooks.status(state: "nap", reason: nil) == nil)
+    }
+
+    @Test func codexTurnComplete() {
+        let r = AgentHooks.codex(Data(#"{"type":"agent-turn-complete","last-assistant-message":"Done: 3 files\nmore"}"#.utf8))
+        #expect(r == .init(state: "done", reason: "Done: 3 files", agent: "codex"))
+        #expect(AgentHooks.codex(Data(#"{"type":"other"}"#.utf8)) == nil)
+    }
+
+    @Test func claudeSettingsMergeKeepsEverythingAndIsIdempotent() throws {
+        let existing: [String: Any] = ["model": "opus", "hooks": ["Stop": [["matcher": "", "hooks": [["type": "command", "command": "say done"]]]]]]
+        let merged = try #require(AgentHooks.mergeClaudeSettings(existing, command: "/r hook claude"))
+        #expect(merged["model"] as? String == "opus")
+        let hooks = merged["hooks"] as! [String: Any]
+        #expect(Set(hooks.keys) == Set(AgentHooks.claudeEvents))
+        let stop = hooks["Stop"] as! [[String: Any]]
+        #expect(stop.count == 2, "the user's own Stop hook is kept")
+        #expect(AgentHooks.mergeClaudeSettings(merged, command: "/r hook claude") == nil, "second install changes nothing")
+    }
+
+    @Test func codexConfigMerge() throws {
+        let toml = "model = \"o4\"\n\n[profiles.fast]\nnotify = [\"x\"]\n"
+        let merged = try #require(try AgentHooks.mergeCodexConfig(toml, relayPath: "/r"))
+        #expect(merged.hasPrefix("# Relay"))
+        #expect(merged.contains("notify = [\"/r\", \"hook\", \"codex\"]\n"))
+        #expect(merged.hasSuffix(toml))
+        #expect(try AgentHooks.mergeCodexConfig(merged, relayPath: "/r") == nil)
+        #expect(throws: WorkflowError.self) { try AgentHooks.mergeCodexConfig("notify = [\"mine\"]\n", relayPath: "/r") }
+    }
+
+    @Test func parserForStatusAndHooks() throws {
+        #expect(try CommandLineParser.parse(["status", "waiting", "needs", "review"], environment: ["RELAY_SESSION_ID": "s"])
+                == .request(ControlRequest(command: .status, session: "s", text: "needs review", state: "waiting"), json: false))
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["status", "waiting"]) }
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["status", "sleepy"], environment: ["RELAY_SESSION_ID": "s"]) }
+        #expect(try CommandLineParser.parse(["hook", "codex", "{}"]) == .hook(source: "codex", payload: "{}"))
+        #expect(try CommandLineParser.parse(["hooks", "install", "claude", "--write"]) == .hooksInstall(agent: "claude", write: true))
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["hooks", "install", "vim"]) }
+    }
+}
+
+@Suite struct HookTrackerTests {
+    let t0 = Date(timeIntervalSinceReferenceDate: 5_000)
+    func at(_ s: TimeInterval) -> Date { t0.addingTimeInterval(s) }
+
+    @Test func reportedStatusSwitchesOffTheSilenceGuess() {
+        var tracker = ActivityTracker()
+        tracker.handle(.commandStarted("claude", at: at(0)))
+        tracker.handle(.reported(.working))
+        tracker.handle(.output(at: at(1)))
+        #expect(tracker.handle(.tick(at(60))).isEmpty, "no quiet guess once the agent reports itself")
+        #expect(tracker.activity == .agentWorking(AgentCatalog.known[0]))
+        tracker.handle(.reported(.done))
+        #expect(tracker.activity == .agentWaiting(AgentCatalog.known[0], reason: "Turn finished"))
+        tracker.handle(.commandFinished(exitCode: 0, at: at(70)))
+        #expect(!tracker.reportsStatus, "reset when the agent exits")
+    }
+
+    @Test func hookNamesAnAliasedAgent() {
+        var tracker = ActivityTracker()
+        tracker.handle(.commandStarted("cc --resume", at: at(0)))
+        #expect(tracker.activity == .running(command: "cc --resume"))
+        let claude = AgentCatalog.known[0]
+        tracker.handle(.reported(.blocked(reason: "Approve?"), agent: claude))
+        #expect(tracker.activity == .agentWaiting(claude, reason: "Approve?"))
+        #expect(tracker.blocks.last?.agent == claude)
+    }
+
+    @Test func reportsWithoutAnyRunningCommandAreIgnored() {
+        var tracker = ActivityTracker()
+        #expect(tracker.handle(.reported(.done, agent: AgentCatalog.known[0])).isEmpty)
+        #expect(tracker.activity == .idle)
+    }
+}

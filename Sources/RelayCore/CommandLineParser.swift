@@ -14,6 +14,9 @@ public enum CLIAction: Equatable, Sendable {
                       description: String?, replace: Bool)
     case workflowRemove(name: String)
     case workflowHelp
+    /// `relay hook claude|codex [JSON]`: never fails, never blocks the agent.
+    case hook(source: String, payload: String?)
+    case hooksInstall(agent: String?, write: Bool)
 }
 
 public struct CLIUsageError: Error, Equatable, CustomStringConvertible {
@@ -52,6 +55,11 @@ public enum CommandLineParser {
           Close a session. Refuses while something is running unless --force.
       relay workflow list | show NAME | run NAME | save NAME --sessions 1,2 | rm NAME
           Saved sets of sessions you can start again. See `relay workflow help`.
+      relay status working|waiting|done [REASON...]
+          Report this session's agent status (exact, instead of Relay's guess).
+      relay hooks install claude|codex [--write]
+          Show (or, with --write, add) the hook config that makes Claude Code
+          or Codex report their status to Relay. Hooks do nothing outside Relay.
       relay folder list | new NAME [-d DIR] | rm NAME
           Sidebar folders that group sessions. A folder linked to DIR starts its
           sessions there. Removing a folder keeps its sessions open.
@@ -139,6 +147,28 @@ public enum CommandLineParser {
 
         case "workflow", "workflows", "wf":
             return try parseWorkflow(&args)
+
+        case "status":
+            guard let state = args.popFirst(), ["working", "waiting", "done"].contains(state) else {
+                throw CLIUsageError(message: "relay status: say working, waiting or done")
+            }
+            guard let here else { throw CLIUsageError(message: "relay status: run it inside a Relay session") }
+            let reason = args.joined(separator: " ")
+            return .request(ControlRequest(command: .status, session: here, text: reason.isEmpty ? nil : reason,
+                                           state: state), json: false)
+
+        case "hook":
+            guard let source = args.popFirst() else { throw CLIUsageError(message: "relay hook: claude or codex") }
+            return .hook(source: source, payload: args.last)
+
+        case "hooks":
+            let sub = args.popFirst()
+            guard sub == nil || sub == "install" else { throw CLIUsageError(message: "relay hooks install claude|codex") }
+            let agent = args.first { !$0.hasPrefix("-") }
+            if let agent, !["claude", "codex"].contains(agent) {
+                throw CLIUsageError(message: "relay hooks: Relay has hooks for claude and codex")
+            }
+            return .hooksInstall(agent: agent, write: args.contains("--write"))
 
         case "folder", "folders":
             switch args.popFirst() {

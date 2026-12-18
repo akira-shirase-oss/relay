@@ -76,7 +76,10 @@ public struct ActivityTracker: Sendable {
         case progress(active: Bool, at: Date)
         case notification(title: String, body: String)
         case bell
-        case reported(ReportedStatus)
+        /// Status from the program itself (OSC 7501) or an agent hook
+        /// (`relay hook`). `agent` names the agent when the command line did
+        /// not (an alias such as `cc`).
+        case reported(ReportedStatus, agent: Agent? = nil)
         case processExited(code: Int32?)
         case directoryChanged(String)
         /// Periodic clock tick, used to notice an agent going quiet.
@@ -107,6 +110,9 @@ public struct ActivityTracker: Sendable {
     /// Blocks kept per pane; older ones are dropped.
     public static let maximumBlocks = 200
 
+    /// Set once the running agent reports its own status: its signals are
+    /// exact, so the silence heuristic is switched off until it exits.
+    public private(set) var reportsStatus = false
     private var lastOutput: Date?
     private var agentStartedAt: Date?
     private var nextBlockID = 1
@@ -160,6 +166,7 @@ public struct ActivityTracker: Sendable {
             }
             activity = .idle
             agentStartedAt = nil
+            reportsStatus = false
             return effects
 
         case .output(let at):
@@ -196,8 +203,9 @@ public struct ActivityTracker: Sendable {
             }
             return []
 
-        case .reported(let status):
-            guard let agent = currentAgent else { return [] }
+        case .reported(let status, let hint):
+            guard let agent = currentAgent ?? adoptAgent(hint) else { return [] }
+            reportsStatus = true
             switch status {
             case .working:
                 activity = .agentWorking(agent)
@@ -222,7 +230,7 @@ public struct ActivityTracker: Sendable {
             return []
 
         case .tick(let now):
-            guard case .agentWorking(let agent) = activity, let last = lastOutput,
+            guard !reportsStatus, case .agentWorking(let agent) = activity, let last = lastOutput,
                   now.timeIntervalSince(last) >= configuration.agentQuietAfter else { return [] }
             activity = .agentWaiting(agent, reason: Self.quietReason)
             let ranLongEnough = agentStartedAt.map {
@@ -235,6 +243,18 @@ public struct ActivityTracker: Sendable {
 
     /// Shown when an agent stops printing: a guess, so it is worded as one.
     public static let quietReason = "May need you"
+
+    /// A hook named an agent for a command Relay did not recognise (an
+    /// alias): treat the running command as that agent.
+    private mutating func adoptAgent(_ agent: Agent?) -> Agent? {
+        guard let agent, case .running = activity, let i = blocks.lastIndex(where: \.isRunning) else { return nil }
+        let b = blocks[i]
+        blocks[i] = CommandBlock(id: b.id, command: b.command, directory: b.directory, startedAt: b.startedAt,
+                                 endedAt: nil, exitCode: nil, agent: agent)
+        agentStartedAt = b.startedAt
+        activity = .agentWorking(agent)
+        return agent
+    }
 
     private mutating func attention(_ agent: Agent, _ reason: String) -> [ActivityEffect] {
         guard !isFocused else { return [] }

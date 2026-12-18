@@ -562,6 +562,16 @@ extension SessionStore {
             let note = waits > 0 ? " (\(waits) waiting for the step before)" : ""
             return ControlResponse(text: "started workflow \(workflow.name): \(workflow.steps.count) sessions\(note)")
 
+        case .status:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            guard pane.report(state: request.state ?? "", reason: request.text, agent: request.agent) else {
+                return .failure("unknown state \(request.state ?? "")")
+            }
+            updateBadge()
+            return ControlResponse(session: info(session))
+
         case .folders:
             return ControlResponse(folders: folders)
 
