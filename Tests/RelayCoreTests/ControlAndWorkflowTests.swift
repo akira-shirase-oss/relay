@@ -751,3 +751,62 @@ import Testing
         #expect(!Updates.verify(zip, signature: sig), "the real Relay key did not sign this")
     }
 }
+
+@Suite struct ConversationFinderTests {
+    let fm = FileManager.default
+
+    @Test func claudeProjectNames() {
+        #expect(Conversations.claudeProjectName(for: "/Users/me/Desktop/Work") == "-Users-me-Desktop-Work")
+        #expect(Conversations.claudeProjectName(for: "/a/b.c d") == "-a-b-c-d")
+    }
+
+    @Test func findsTheClaudeConversationCreatedAfterTheAgentStarted() throws {
+        let base = fm.temporaryDirectory.appendingPathComponent("relay-conv-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: base) }
+        let folder = base.appendingPathComponent("projects/-work-app")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let started = Date()
+        func file(_ id: String, createdOffset: TimeInterval) throws {
+            let url = folder.appendingPathComponent(id + ".jsonl")
+            try Data("{}\n".utf8).write(to: url)
+            try fm.setAttributes([.creationDate: started.addingTimeInterval(createdOffset)], ofItemAtPath: url.path)
+        }
+        try file("aaaaaaaa-old-conversation", createdOffset: -3600)   // an older chat in the same folder
+        try file("bbbbbbbb-this-session", createdOffset: 2)            // created right after this agent started
+        try file("cccccccc-later-other-agent", createdOffset: 600)     // another agent started later
+        #expect(Conversations.claudeConversation(directory: "/work/app", startedAt: started, configDirectories: [base])
+                == "bbbbbbbb-this-session")
+        #expect(Conversations.claudeConversation(directory: "/elsewhere", startedAt: started, configDirectories: [base]) == nil)
+    }
+
+    @Test func findsTheCodexConversationByFolderAndTime() throws {
+        let root = fm.temporaryDirectory.appendingPathComponent("relay-codex-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: root) }
+        let started = Date()
+        let c = Calendar(identifier: .gregorian).dateComponents(in: .current, from: started)
+        let day = root.appendingPathComponent(String(format: "%04d/%02d/%02d", c.year!, c.month!, c.day!))
+        try fm.createDirectory(at: day, withIntermediateDirectories: true)
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func rollout(_ id: String, cwd: String, offset: TimeInterval) throws {
+            let meta: [String: Any] = ["type": "session_meta", "payload": ["id": id, "cwd": cwd,
+                                       "timestamp": iso.string(from: started.addingTimeInterval(offset)),
+                                       "instructions": String(repeating: "x", count: 40_000)]]
+            var data = try JSONSerialization.data(withJSONObject: meta)
+            data.append(Data("\n{\"type\":\"other\"}\n".utf8))
+            try data.write(to: day.appendingPathComponent("rollout-\(id).jsonl"))
+        }
+        try rollout("11111111-other-folder", cwd: "/x", offset: 1)
+        try rollout("22222222-this-one", cwd: "/work/app", offset: 3)
+        try rollout("33333333-before-start", cwd: "/work/app", offset: -3600)
+        #expect(Conversations.codexConversation(directory: "/work/app", startedAt: started, sessionsRoot: root) == "22222222-this-one")
+    }
+
+    @Test func resumeCommandsKeepTheOriginalOptions() {
+        #expect(Conversations.resumeCommand(agent: "codex", id: "01a28a97-93e3-7a50", launchCommand: "codex -s read-only -a never")
+                == "codex resume -s read-only -a never 01a28a97-93e3-7a50")
+        #expect(Conversations.resumeCommand(agent: "claude", id: "0b9aae0d-13ad", launchCommand: "claude --model opus --dangerously-skip-permissions 'fix it'")
+                == "claude --resume 0b9aae0d-13ad --model opus --dangerously-skip-permissions")
+        #expect(Conversations.resumeCommand(agent: "claude", id: "bad;id", launchCommand: "claude") == nil)
+        #expect(Conversations.resumeCommand(agent: "codex", id: "01a28a97-93e3", launchCommand: nil) == "codex resume 01a28a97-93e3")
+    }
+}

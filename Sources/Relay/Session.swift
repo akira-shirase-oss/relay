@@ -464,9 +464,9 @@ extension SessionStore {
             SessionSnapshot(title: session.customTitle, directory: session.focusedPane?.directory,
                             launchCommand: session.launchCommand, folderID: session.folderID,
                             openedBy: session.openedBy, worktree: session.worktree,
-                            scrollback: session.focusedPane?.screenText(lines: SessionArchive.maximumLines) ?? "",
+                            scrollback: session.focusedPane?.screenText(lines: SessionArchive.maximumLines, normal: true) ?? "",
                             wasSelected: session.id == selectedID)
-                .withResume(session.focusedPane?.resumeCommand)
+                .withResume(session.focusedPane?.findResumeCommand())
         }
         do { try SessionArchive(sessions: snapshots).save(to: url) } catch { NSLog("Relay: could not save sessions: \(error)") }
     }

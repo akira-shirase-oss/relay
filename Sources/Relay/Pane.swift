@@ -130,9 +130,37 @@ final class Pane: Identifiable {
         return text.joined(separator: "\n")
     }
 
+    /// The command that resumes the running agent's conversation: from its
+    /// hooks if it reported one, else found in the agent's own files (Claude
+    /// Code's projects folder, Codex's sessions) by folder and start time.
+    func findResumeCommand() -> String? {
+        if let resumeCommand { return resumeCommand }
+        guard let block = tracker.blocks.last, block.isRunning, let agent = block.agent,
+              let directory = block.directory ?? self.directory,
+              SSH.host(inCommandLine: block.command) == nil,
+              Sandboxes.name(inCommandLine: block.command) == nil else { return nil }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        switch agent.command {
+        case "claude":
+            var configs = [home.appendingPathComponent(".claude"), home.appendingPathComponent(".claude-personal")]
+            if let custom = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] { configs.insert(URL(fileURLWithPath: custom), at: 0) }
+            return Conversations.claudeConversation(directory: directory, startedAt: block.startedAt, configDirectories: configs)
+                .flatMap { Conversations.resumeCommand(agent: "claude", id: $0, launchCommand: block.command) }
+        case "codex":
+            return Conversations.codexConversation(directory: directory, startedAt: block.startedAt,
+                                                   sessionsRoot: home.appendingPathComponent(".codex/sessions"))
+                .flatMap { Conversations.resumeCommand(agent: "codex", id: $0, launchCommand: block.command) }
+        default:
+            return nil
+        }
+    }
+
     /// The last `lines` lines of the screen and scrollback, trailing blanks trimmed.
-    func screenText(lines: Int) -> String {
-        let rows = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: max(lines, 1)))?.rows ?? []
+    /// `normal` reads the main screen even while an agent shows its
+    /// alternate screen (which has no scrollback).
+    func screenText(lines: Int, normal: Bool = false) -> String {
+        let rows = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: max(lines, 1)),
+                                                    buffer: normal ? .normal : .active)?.rows ?? []
         var text = rows.map { $0.text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
         while text.last?.isEmpty == true { text.removeLast() }
         return text.suffix(lines).joined(separator: "\n")
