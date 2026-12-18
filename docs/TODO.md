@@ -20,13 +20,24 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       end-to-end run (fail → note → fix → pass)
 
 ## 0.6.0: less repeating, fewer surprises
-- [ ] 4. Project memory
+- [x] 4. Project memory (0.6.0): per-project entries (decision, convention,
+      warning, note; pin), capped context given at every SessionStart,
+      `relay remember/memory/forget`, agents forget only their own entries,
+      `relay memory export` → .relay/MEMORY.md, Memory view in the Team tab;
+      end-to-end run
 - [ ] 5. Usage and limits
 - [ ] 6. Phone notifications (ntfy, opt-in)
 
 ## 0.7.0: safety and automation
 - [ ] 7. Secret scanning
 - [ ] 8. Scheduled agents
+
+## Fixes from use (reported by the maintainer)
+- [x] 0.5.3: prompts reach Codex (bracketed paste); `ask`/`wait` need proof
+      something started; `relay --version` and helper paths when run by name
+- [x] 0.6.0: inline rename (the popover floated mid-screen); dropping files
+      and images on a terminal pastes their quoted paths; moving a session
+      to a folder takes the sessions it opened along
 
 ## Open decisions for the maintainer
 - Install Relay's hooks into the real Claude Code and Codex settings

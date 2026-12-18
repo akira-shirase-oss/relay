@@ -183,7 +183,7 @@ public enum PermissionPolicy {
     /// (NSString.standardizingPath drops "/private" only for paths that
     /// exist, so a new file under /private/tmp/project looked like it was
     /// outside /tmp/project.)
-    static func canonical(_ path: String) -> String {
+    public static func canonical(_ path: String) -> String {
         var parts: [Substring] = []
         for part in path.split(separator: "/") {
             if part == "." || part.isEmpty { continue }

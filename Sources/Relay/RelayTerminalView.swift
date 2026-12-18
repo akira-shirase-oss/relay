@@ -8,6 +8,54 @@ final class RelayTerminalView: LocalProcessTerminalView {
     /// The session's current directory, for relative paths.
     var directoryProvider: (() -> String?)?
 
+    // MARK: Drag and drop
+
+    /// Accept files and images dropped on the terminal.
+    func enableDrops() {
+        registerForDraggedTypes([.fileURL, .png, .tiff, .string])
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+
+    /// Files paste as shell-quoted paths (Claude Code and Codex attach a
+    /// pasted image path); an image without a file (from a browser, a
+    /// screenshot thumbnail) is saved to a temporary file first.
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let board = sender.draggingPasteboard
+        let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return paste(droppedFiles: urls, image: urls.isEmpty ? NSImage(pasteboard: board) : nil,
+                     string: board.string(forType: .string))
+    }
+
+    /// The drop itself (separate so it can be exercised without a drag).
+    @discardableResult
+    func paste(droppedFiles urls: [URL], image: NSImage?, string: String?) -> Bool {
+        var text: String?
+        if !urls.isEmpty {
+            text = urls.map { SSH.quote($0.path) }.joined(separator: " ")
+        } else if let image, let path = Self.saveDroppedImage(image) {
+            text = SSH.quote(path)
+        } else if let string {
+            text = string
+        }
+        guard let text else { return false }
+        pasteText(text + " ")
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    /// ~/Library/Caches/Relay/drops/drop-<time>.png (owner-only folder).
+    static func saveDroppedImage(_ image: NSImage) -> String? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else { return nil }
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Relay/drops")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        let url = dir.appendingPathComponent("drop-\(stamp)-\(Int.random(in: 100...999)).png")
+        do { try png.write(to: url); return url.path } catch { return nil }
+    }
+
     /// ⌘-click on `src/app.ts:42` opens the file at that line; URLs keep
     /// SwiftTerm's normal handling.
     override func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {

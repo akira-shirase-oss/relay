@@ -22,6 +22,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case claim, release, claims
         /// The last check result for a session (PRD 3).
         case checksLast
+        /// Project memory (PRD 4).
+        case remember, memory, forget
     }
 
     public var command: Command
@@ -67,6 +69,9 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     /// Files involved: edited files (`status` from PostToolUse) or paths to
     /// claim/release.
     public var paths: [String]?
+    /// For `remember`: decision, convention, warning or note; and pinning.
+    public var kind: String?
+    public var pinned: Bool?
     /// For `claim`: seconds.
     public var duration: Double?
     /// For `inbox`: leave the messages unread.

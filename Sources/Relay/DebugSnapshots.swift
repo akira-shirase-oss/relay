@@ -58,6 +58,32 @@ enum DebugSnapshots {
             (3.0, { window.toggleReview() }),
             (1.5, { save(window, out, "10-review") }),
             (0.1, { window.toggleReview() }),
+            (0.1, {
+                // Drop a file with a space in its name, then an image without a file.
+                let catSession = store.newSession(in: repo, command: "cat", title: "drops", folder: .none)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    let term = catSession.focusedPane?.terminal as? RelayTerminalView
+                    let file = out.appendingPathComponent("my shot.png")
+                    try? Data([0x89]).write(to: file)
+                    term?.paste(droppedFiles: [file], image: nil, string: nil)
+                    catSession.focusedPane?.press("\r")
+                    let image = NSImage(size: NSSize(width: 4, height: 4))
+                    image.lockFocus(); NSColor.red.set(); NSRect(x: 0, y: 0, width: 4, height: 4).fill(); image.unlockFocus()
+                    term?.paste(droppedFiles: [], image: image, string: nil)
+                    catSession.focusedPane?.press("\r")
+                }
+                // Move Codex (which opened two sessions) into the "agents" folder.
+                if let codex = store.sessions.first(where: { $0.title == "Codex" }), let f = store.folder(named: "agents") {
+                    store.move(codex, to: f.id)
+                }
+            }),
+            (3.0, {
+                let names = Dictionary(uniqueKeysWithValues: store.folders.map { ($0.id, $0.name) })
+                let layout = store.sessions.map { "\($0.folderID.flatMap { names[$0] } ?? "-") \(String(repeating: "  ", count: store.depth(of: $0)))\($0.title)" }
+                try? layout.joined(separator: "\n").write(to: out.appendingPathComponent("layout.txt"), atomically: true, encoding: .utf8)
+                let drops = store.sessions.first { $0.title == "drops" }?.focusedPane?.screenText(lines: 10) ?? ""
+                try? drops.write(to: out.appendingPathComponent("drops.txt"), atomically: true, encoding: .utf8)
+            }),
             (0.1, { window.setCompactSidebar(true) }),
             (1.5, { save(window, out, "9-compact") }),
             (0.1, { window.setCompactSidebar(false) }),

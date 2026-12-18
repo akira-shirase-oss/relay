@@ -20,6 +20,7 @@ struct SidebarView: View {
     @State private var renaming: Renaming?
     @State private var draftTitle = ""
     @State private var creatingFolder = false
+    @FocusState private var renameFocused: Bool
 
     private var selection: Binding<Session.ID?> {
         Binding(get: { store.selectedID }, set: { store.select($0) })
@@ -75,9 +76,7 @@ struct SidebarView: View {
             if let id = ids.first { onOpenFullScreen(id) }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
-        .popover(isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            renameField
-        }
+
     }
 
     private static let waitingColor = Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint
@@ -99,7 +98,7 @@ struct SidebarView: View {
         return HStack(spacing: 6) {
             Image(systemName: folder.directory == nil ? "folder" : "folder.fill")
                 .font(.system(size: 11))
-            Text(folder.name).lineLimit(1)
+            if renaming == .folder(folder.id) { inlineRename } else { Text(folder.name).lineLimit(1) }
             if waiting { Circle().fill(Self.waitingColor).frame(width: 6, height: 6) }
             Spacer(minLength: 4)
             Button { store.newSession(folder: .folder(folder.id)) } label: {
@@ -168,7 +167,7 @@ struct SidebarView: View {
             AgentAvatar(session: session, size: depth > 0 ? 20 : 24)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
-                    Text(session.title).lineLimit(1)
+                    if renaming == .session(session.id) { inlineRename } else { Text(session.title).lineLimit(1) }
                     if !kids.isEmpty {
                         Button {
                             session.childrenCollapsed.toggle()
@@ -418,22 +417,28 @@ struct SidebarView: View {
         }
     }
 
-    private var renameField: some View {
+    /// The name, editable in place: Return saves, Esc or clicking away cancels.
+    private var inlineRename: some View {
         TextField("Name", text: $draftTitle)
             .textFieldStyle(.roundedBorder)
-            .frame(width: 220)
-            .padding(12)
-            .onSubmit {
-                switch renaming {
-                case .session(let id):
-                    if let session = store.sessions.first(where: { $0.id == id }) { store.rename(session, to: draftTitle) }
-                case .folder(let id):
-                    store.renameFolder(id, to: draftTitle)
-                case nil:
-                    break
-                }
-                renaming = nil
-            }
+            .font(.system(size: 12.5))
+            .focused($renameFocused)
+            .onSubmit(commitRename)
+            .onExitCommand { renaming = nil }
+            .onChange(of: renameFocused) { _, focused in if !focused { renaming = nil } }
+            .onAppear { DispatchQueue.main.async { renameFocused = true } }
+    }
+
+    private func commitRename() {
+        switch renaming {
+        case .session(let id):
+            if let session = store.sessions.first(where: { $0.id == id }) { store.rename(session, to: draftTitle) }
+        case .folder(let id):
+            store.renameFolder(id, to: draftTitle)
+        case nil:
+            break
+        }
+        renaming = nil
     }
 
     /// Sets the project's check command (.relay/checks.json).

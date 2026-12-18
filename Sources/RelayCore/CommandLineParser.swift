@@ -86,6 +86,10 @@ public enum CommandLineParser {
                                      agents' edits there are handed to the user
       relay release [PATH...]        end your claims (all of them without PATH)
       relay claims                   live claims and who holds them
+      relay remember TEXT... [--kind decision|convention|warning|note] [--pin]
+          Add to the project's memory, which every new agent here receives.
+      relay memory [export]          list it (export writes .relay/MEMORY.md)
+      relay forget ID                remove an entry (agents: only their own)
       relay checks [show|run|last|set COMMAND... [--name N] [--send-back]|clear]
           Checks Relay runs after each agent turn that changed files, from
           .relay/checks.json in the project; --send-back types failures into the agent.
@@ -301,6 +305,36 @@ public enum CommandLineParser {
 
         case "claims":
             return .request(ControlRequest(command: .claims), json: false)
+
+        case "remember":
+            var kind = "note"
+            var pinned = false
+            var words: [String] = []
+            while let arg = args.popFirst() {
+                switch arg {
+                case "--kind":
+                    let k = try value(&args, for: arg)
+                    guard MemoryEntry.Kind(rawValue: k) != nil else { throw CLIUsageError(message: "--kind is decision, convention, warning or note") }
+                    kind = k
+                case "--pin": pinned = true
+                default: words.append(arg)
+                }
+            }
+            guard !words.isEmpty else { throw CLIUsageError(message: "relay remember TEXT... [--kind decision|convention|warning|note] [--pin]") }
+            var request = ControlRequest(command: .remember, session: here, text: words.joined(separator: " "),
+                                         workingDirectory: currentDirectory)
+            request.kind = kind
+            request.pinned = pinned
+            return .request(request, json: false)
+
+        case "memory":
+            var request = ControlRequest(command: .memory, session: here, workingDirectory: currentDirectory)
+            if args.first == "export" { request.kind = "export" }
+            return .request(request, json: false)
+
+        case "forget":
+            guard let id = args.popFirst() else { throw CLIUsageError(message: "relay forget ID (see relay memory)") }
+            return .request(ControlRequest(command: .forget, session: here, text: id, workingDirectory: currentDirectory), json: false)
 
         case "checks", "check":
             switch args.popFirst() {

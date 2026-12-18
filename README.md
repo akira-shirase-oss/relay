@@ -49,6 +49,12 @@ sidebar.
   folder menu): after each agent turn that changed files Relay runs the
   checks, shows ✓/× on the agent's avatar and in the inbox, and can send the
   failure straight back to the agent.
+- **Project memory.** Decisions, conventions and warnings
+  (`relay remember "…" --kind decision --pin`, or the Team tab ▸ Memory) are
+  given to every new agent in the project; `relay memory export` writes
+  `.relay/MEMORY.md`.
+- **Drop files and images** on a terminal to paste their paths (agents attach
+  pasted image paths).
 - **Agents as a team.** Every folder has a shared board. Agents post notes
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's

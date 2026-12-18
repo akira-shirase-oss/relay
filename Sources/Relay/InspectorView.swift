@@ -383,8 +383,21 @@ private struct TeamView: View {
     @Bindable var store: SessionStore
     @State private var draft = ""
     @State private var target: Session.ID?
+    @State private var showMemory = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $showMemory) {
+                Text("Board").tag(false)
+                Text("Memory").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().controlSize(.small)
+            .padding(.horizontal, 10).padding(.top, 8)
+            if showMemory { MemoryView(store: store) } else { board }
+        }
+    }
+
+    @ViewBuilder private var board: some View {
         let session = store.selected
         let key = store.boardKey(for: session)
         let board = store.boards[key] ?? store.board(key)
@@ -484,5 +497,73 @@ private struct EntryRow: View {
             Text(entry.text).font(.system(size: 12)).textSelection(.enabled)
         }
         .padding(.vertical, 3)
+    }
+}
+
+/// The project's memory: what every new agent here is told.
+private struct MemoryView: View {
+    @Bindable var store: SessionStore
+    @State private var draft = ""
+    @State private var kind: MemoryEntry.Kind = .convention
+    @State private var pin = false
+
+    var body: some View {
+        let dir = store.selected?.focusedPane?.directory
+        let root = dir.map(store.projectRoot(for:))
+        let memory = root.map { store.memories[$0] ?? store.memory($0) } ?? ProjectMemory()
+        VStack(spacing: 0) {
+            if let root {
+                Text("Every new agent in \(URL(fileURLWithPath: root).lastPathComponent) receives this when it starts.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary).padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if memory.entries.isEmpty {
+                Text("Nothing yet. Add decisions, conventions and warnings below, or let agents add them with relay remember.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                List(memory.entries.sorted { ($0.pinned ? 1 : 0, $0.at) > ($1.pinned ? 1 : 0, $1.at) }) { entry in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(entry.kind.rawValue).font(.system(size: 9.5, weight: .semibold)).foregroundStyle(.secondary)
+                            .padding(.horizontal, 4).background(Capsule().fill(Color.white.opacity(0.08)))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(entry.text).font(.system(size: 12)).textSelection(.enabled)
+                            Text(entry.author).font(.system(size: 10)).foregroundStyle(.tertiary)
+                        }
+                        Spacer(minLength: 0)
+                        Button { if let root { store.updateMemory(root) { $0.setPinned(entry.id, !entry.pinned) } } } label: {
+                            Image(systemName: entry.pinned ? "pin.fill" : "pin").font(.system(size: 10))
+                        }.buttonStyle(.borderless).help(entry.pinned ? "Unpin" : "Pin: always given first")
+                        Button { if let root { store.updateMemory(root) { _ = $0.forget(entry.id, bySession: nil) } } } label: {
+                            Image(systemName: "xmark").font(.system(size: 10))
+                        }.buttonStyle(.borderless).help("Remove")
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listStyle(.plain).scrollContentBackground(.hidden)
+            }
+            Divider()
+            VStack(spacing: 6) {
+                HStack {
+                    Picker("", selection: $kind) {
+                        ForEach(MemoryEntry.Kind.allCases, id: \.self) { Text($0.rawValue.capitalized).tag($0) }
+                    }.labelsHidden().controlSize(.small)
+                    Toggle("Pin", isOn: $pin).controlSize(.small)
+                }
+                HStack(spacing: 6) {
+                    TextField("e.g. Use pnpm, never npm", text: $draft).textFieldStyle(.roundedBorder).onSubmit(add)
+                    Button(action: add) { Image(systemName: "plus.circle.fill") }.buttonStyle(.borderless)
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty || dir == nil)
+                }
+            }
+            .padding(10)
+        }
+    }
+
+    private func add() {
+        guard let dir = store.selected?.focusedPane?.directory else { return }
+        store.userRemember(draft, kind: kind, pinned: pin, directory: dir)
+        draft = ""
+        pin = false
     }
 }

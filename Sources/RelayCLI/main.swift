@@ -62,7 +62,13 @@ case .request(let request, let json):
         if let flags = response.text, !flags.isEmpty { print(flags) }
     case .permission:
         break
-    case .review, .claim, .release, .claims, .checksLast:
+    case .memory where request.kind == "export":
+        guard let root = projectRoot, let text = response.text else { fail("relay memory export: not inside a project") }
+        let url = URL(fileURLWithPath: root).appendingPathComponent(".relay/MEMORY.md")
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { fail("relay: \(error.localizedDescription)") }
+        print("wrote \(url.path)")
+    case .review, .claim, .release, .claims, .checksLast, .remember, .memory, .forget:
         print(response.text ?? "")
     case .key:
         break

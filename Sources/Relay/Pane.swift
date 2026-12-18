@@ -58,6 +58,7 @@ final class Pane: Identifiable {
         host = PaneHostView(terminal: terminal)
         Theme.apply(to: terminal, fontSize: fontSize)
         view.directoryProvider = { [weak self] in MainActor.assumeIsolated { self?.directory } }
+        view.enableDrops()
         let proxy = PaneDelegate(pane: self)
         delegateProxy = proxy
         terminal.processDelegate = proxy

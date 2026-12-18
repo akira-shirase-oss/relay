@@ -207,6 +207,8 @@ final class SessionStore {
     var review: ReviewQueue = SessionStore.loadReview()
     @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
     @ObservationIgnored var checkTasks: [String: Task<Void, Never>] = [:]
+    /// Project memory, by project root (PRD 4).
+    var memories: [String: ProjectMemory] = [:]
     /// Folder boards, by folder id ("unfiled" for sessions outside folders).
     var boards: [String: Board] = [:]
 
@@ -327,8 +329,19 @@ final class SessionStore {
         folders.removeAll { $0.id == id }
     }
 
+    /// Moves a session and every session it opened (recursively), so they
+    /// stay nested together.
     func move(_ session: Session, to folderID: Folder.ID?) {
-        session.folderID = folderID
+        var family: [Session] = [session]
+        var i = 0
+        while i < family.count {
+            let parent = family[i]
+            for child in sessions where child.parentID == parent.id && !family.contains(where: { $0.id == child.id }) {
+                family.append(child)
+            }
+            i += 1
+        }
+        for member in family { member.folderID = folderID }
         if let folderID { setExpanded(true, for: folderID) }
         reorder()
     }
@@ -754,6 +767,9 @@ extension SessionStore {
         case .review:
             return ControlResponse(text: review.listing())
 
+        case .remember, .memory, .forget:
+            return handleMemory(request)
+
         case .checksLast:
             guard let session = session(matching: request.session) else { return .failure("no session") }
             if session.checksRunning { return ControlResponse(text: "Checks are running.") }
@@ -978,7 +994,14 @@ extension SessionStore {
             guard let sender, let pane = sender.focusedPane else { return ControlResponse() }
             _ = pane.report(state: request.state ?? "", reason: nil, agent: request.agent, conversation: request.conversation)
             let b = board(key)
-            let text = b.context(for: sender.shortID, folder: folderName(forKey: key))
+            var text = b.context(for: sender.shortID, folder: folderName(forKey: key))
+            // A new conversation (SessionStart) also gets the project memory.
+            if request.state == nil, let dir = pane.directory {
+                let root = projectRoot(for: dir)
+                if let memory = memory(root).context(project: URL(fileURLWithPath: root).lastPathComponent) {
+                    text = [memory, text].compactMap { $0 }.joined(separator: "\n\n")
+                }
+            }
             let unread = b.unread(for: sender.shortID)
             if !unread.isEmpty { updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: sender.shortID) } }
             updateBadge()
@@ -1143,6 +1166,69 @@ extension SessionStore {
                 }
             }
             self.updateBadge()
+        }
+    }
+}
+
+// MARK: - Project memory (PRD 4)
+
+extension SessionStore {
+    static let memoryDirectory: URL? = {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["RELAY_STATE_DIR"] { return URL(fileURLWithPath: dir).appendingPathComponent("memory") }
+        if AppDefaults.isTestRun { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Relay/memory")
+    }()
+
+    func projectRoot(for directory: String) -> String {
+        PermissionPolicy.canonical(WorkflowLibrary.projectRoot(for: directory) ?? directory)
+    }
+
+    func memory(_ root: String) -> ProjectMemory {
+        if let m = memories[root] { return m }
+        let m = Self.memoryDirectory.map { ProjectMemory.load(from: ProjectMemory.url(project: root, in: $0)) } ?? ProjectMemory()
+        memories[root] = m
+        return m
+    }
+
+    func updateMemory(_ root: String, _ change: (inout ProjectMemory) -> Void) {
+        var m = memory(root)
+        change(&m)
+        memories[root] = m
+        if let dir = Self.memoryDirectory { try? m.save(to: ProjectMemory.url(project: root, in: dir)) }
+    }
+
+    /// The user adding from the Team tab.
+    func userRemember(_ text: String, kind: MemoryEntry.Kind, pinned: Bool, directory: String) {
+        updateMemory(projectRoot(for: directory)) {
+            $0.add(text, kind: kind, pinned: pinned, author: "You", authorSession: nil, at: Date())
+        }
+    }
+
+    func handleMemory(_ request: ControlRequest) -> ControlResponse {
+        let sender = session(matching: request.session)
+        guard let dir = sender?.focusedPane?.directory ?? request.workingDirectory else { return .failure("which project?") }
+        let root = projectRoot(for: dir)
+        switch request.command {
+        case .remember:
+            var added: MemoryEntry?
+            updateMemory(root) {
+                added = $0.add(request.text ?? "", kind: MemoryEntry.Kind(rawValue: request.kind ?? "") ?? .note,
+                               pinned: request.pinned == true, author: sender.map(displayName) ?? "You",
+                               authorSession: sender?.shortID, at: Date())
+            }
+            guard let added else { return .failure("nothing to remember") }
+            return ControlResponse(text: "remembered (\(added.id)) for \(URL(fileURLWithPath: root).lastPathComponent)")
+        case .forget:
+            var removed = false
+            updateMemory(root) { removed = $0.forget(request.text ?? "", bySession: sender?.shortID) }
+            return removed ? ControlResponse(text: "forgotten")
+                : .failure("no entry \(request.text ?? "") that this session may remove (agents can remove only their own)")
+        default:
+            let m = memory(root)
+            if request.kind == "export" { return ControlResponse(text: m.markdown(project: URL(fileURLWithPath: root).lastPathComponent)) }
+            return ControlResponse(text: m.listing())
         }
     }
 }
