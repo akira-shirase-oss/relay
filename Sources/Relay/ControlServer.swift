@@ -26,6 +26,10 @@ final class ControlServer: @unchecked Sendable {
         let directory = (path as NSString).deletingLastPathComponent
         try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        // Another running Relay owns the socket: never take it over.
+        if (try? ControlSocket.send(ControlRequest(command: .list), to: path, timeout: 1)) != nil {
+            throw ControlError.connect("another Relay is already serving \(path)")
+        }
         unlink(path) // a stale socket from a previous run
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)

@@ -177,7 +177,10 @@ final class Updater {
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         // Wait for this process to exit, then open the new app.
-        shell.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$0\"", app.path]
+        // Carry RELAY_* settings (test runs, custom sockets) to the new app.
+        let env = ProcessInfo.processInfo.environment.filter { $0.key.hasPrefix("RELAY_") && $0.key != "RELAY_UPDATE_AUTOINSTALL" }
+        let envArgs = env.map { "--env \(SSH.quote("\($0.key)=\($0.value)"))" }.joined(separator: " ")
+        shell.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done; /usr/bin/open \(envArgs) \"$0\"", app.path]
         try? shell.run()
     }
 }
