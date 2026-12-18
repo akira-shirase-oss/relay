@@ -24,6 +24,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case checksLast
         /// Project memory (PRD 4).
         case remember, memory, forget
+        /// Token use and limits per session (PRD 5).
+        case usage
     }
 
     public var command: Command

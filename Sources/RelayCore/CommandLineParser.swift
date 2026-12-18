@@ -90,6 +90,7 @@ public enum CommandLineParser {
           Add to the project's memory, which every new agent here receives.
       relay memory [export]          list it (export writes .relay/MEMORY.md)
       relay forget ID                remove an entry (agents: only their own)
+      relay usage                    tokens per agent session and limit status
       relay checks [show|run|last|set COMMAND... [--name N] [--send-back]|clear]
           Checks Relay runs after each agent turn that changed files, from
           .relay/checks.json in the project; --send-back types failures into the agent.
@@ -331,6 +332,9 @@ public enum CommandLineParser {
             var request = ControlRequest(command: .memory, session: here, workingDirectory: currentDirectory)
             if args.first == "export" { request.kind = "export" }
             return .request(request, json: false)
+
+        case "usage":
+            return .request(ControlRequest(command: .usage), json: false)
 
         case "forget":
             guard let id = args.popFirst() else { throw CLIUsageError(message: "relay forget ID (see relay memory)") }

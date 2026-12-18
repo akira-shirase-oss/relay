@@ -474,6 +474,7 @@ final class SessionStore {
         let now = Date()
         ticks += 1
         if ticks % 60 == 0 { saveArchive() } // at most a minute lost if Relay crashes
+        if ticks % 60 == 30 { refreshAllUsage() }
         for pane in sessions.flatMap(\.panes) { pane.tick(now) }
         updateBadge()
     }
@@ -767,6 +768,10 @@ extension SessionStore {
         case .review:
             return ControlResponse(text: review.listing())
 
+        case .usage:
+            refreshAllUsage()
+            return ControlResponse(text: usageListing())
+
         case .remember, .memory, .forget:
             return handleMemory(request)
 
@@ -1042,6 +1047,7 @@ extension SessionStore {
     func turnEnded(in pane: Pane) {
         guard let session = sessions.first(where: { $0.panes.contains { $0.id == pane.id } }),
               let directory = pane.directory else { return }
+        refreshUsage(pane, session: session)
         reviewTasks[session.id]?.cancel()
         let sessionID = session.shortID, title = session.title, worktree = session.worktree
         let agent = pane.blocks.last?.agent?.name, summary = pane.lastReply
@@ -1230,5 +1236,91 @@ extension SessionStore {
             if request.kind == "export" { return ControlResponse(text: m.markdown(project: URL(fileURLWithPath: root).lastPathComponent)) }
             return ControlResponse(text: m.listing())
         }
+    }
+}
+
+// MARK: - Usage and limits (PRD 5)
+
+extension SessionStore {
+    /// Refreshes one pane's usage from its agent's files (off the main
+    /// thread, only when the file changed) and checks for limit messages.
+    func refreshUsage(_ pane: Pane, session: Session) {
+        if let line = UsageReader.limitMessage(in: pane.screenText(lines: 40)), pane.limitNote != line {
+            pane.limitNote = line
+            Notifier.shared.post(title: "\(session.title) hit a usage limit", body: line, sessionID: session.id)
+        }
+        guard let conv = pane.findConversation() else { return }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        if pane.usageFile == nil {
+            pane.usageFile = conv.agent == "claude"
+                ? Conversations.claudeTranscript(id: conv.id, directory: conv.directory, configDirectories: Pane.claudeConfigs)
+                : Conversations.codexRollout(id: conv.id, sessionsRoot: home.appendingPathComponent(".codex/sessions"), since: conv.startedAt)
+        }
+        guard let file = pane.usageFile,
+              let stamp = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+              stamp != pane.usageFileStamp else { return }
+        pane.usageFileStamp = stamp
+        let agent = conv.agent
+        Task.detached(priority: .utility) {
+            let usage = agent == "claude" ? UsageReader.claude(transcript: file) : UsageReader.codex(rollout: file)
+            await MainActor.run {
+                pane.usage = usage
+                if let pct = usage.limitUsedPercent, pct >= 80, pane.warnedLimitPercent < 80 || (pct >= 95 && pane.warnedLimitPercent < 95) {
+                    pane.warnedLimitPercent = pct >= 95 ? 95 : 80
+                    let reset = usage.limitResetsAt.map { " Resets \($0.formatted(date: .abbreviated, time: .shortened))." } ?? ""
+                    Notifier.shared.post(title: "\(session.title) has used \(Int(pct))% of its limit", body: "Codex usage window." + reset,
+                                         sessionID: session.id)
+                }
+            }
+        }
+    }
+
+    func refreshAllUsage() {
+        for session in sessions {
+            for pane in session.panes where pane.blocks.last?.agent != nil { refreshUsage(pane, session: session) }
+        }
+    }
+
+    /// Claude accounts on this Mac: ~/.claude (the default login) and any
+    /// ~/.claude-* folder with its own login file.
+    static func claudeAccounts() -> [(name: String, dir: URL)] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var result: [(String, URL)] = [("default (~/.claude)", home.appendingPathComponent(".claude"))]
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: home.path)) ?? []
+        for name in names.sorted() where name.hasPrefix(".claude-") {
+            let dir = home.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: dir.appendingPathComponent(".claude.json").path) {
+                result.append(("\(name.dropFirst(".claude-".count)) (~/\(name))", dir))
+            }
+        }
+        return result
+    }
+
+    /// Ends the Claude conversation here and resumes it on another account.
+    /// The default account runs without CLAUDE_CONFIG_DIR (setting it to
+    /// ~/.claude would move that login's files).
+    func continueOnAccount(_ session: Session, account: URL) {
+        guard let pane = session.focusedPane, let conv = pane.findConversation(), conv.agent == "claude",
+              let id = AgentHooks.safeConversationID(conv.id) else { return }
+        let isDefault = account.lastPathComponent == ".claude"
+        let command = (isDefault ? "env -u CLAUDE_CONFIG_DIR" : "CLAUDE_CONFIG_DIR=\(SSH.quote(account.path))") + " claude --resume \(id)"
+        pane.send(command: "/exit")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak pane] in
+            pane?.limitNote = nil
+            pane?.usageFile = nil
+            pane?.send(command: command)
+        }
+    }
+
+    func usageListing() -> String {
+        var lines: [String] = []
+        for s in sessions {
+            guard let pane = s.focusedPane, let u = pane.usage else { continue }
+            var line = "\(s.number)\t\(s.title)\t\(u.short)"
+            if let pct = u.limitUsedPercent { line += "\tlimit \(Int(pct))%" + (u.limitResetsAt.map { " (resets \($0.formatted(date: .abbreviated, time: .shortened)))" } ?? "") }
+            if let note = pane.limitNote { line += "\t⚠ \(note)" }
+            lines.append(line)
+        }
+        return lines.isEmpty ? "No agent usage recorded yet (Claude Code and Codex sessions in Relay)." : lines.joined(separator: "\n")
     }
 }

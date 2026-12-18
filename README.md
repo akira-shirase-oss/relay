@@ -53,6 +53,11 @@ sidebar.
   (`relay remember "…" --kind decision --pin`, or the Team tab ▸ Memory) are
   given to every new agent in the project; `relay memory export` writes
   `.relay/MEMORY.md`.
+- **Usage and limits.** Tokens per agent session and Codex's limit (% used,
+  reset time) on the Overview cards and with `relay usage`; warnings at 80 %
+  and 95 %; a session that hits a limit can continue the same Claude
+  conversation on another of your logins (your call under the providers'
+  terms).
 - **Drop files and images** on a terminal to paste their paths (agents attach
   pasted image paths).
 - **Agents as a team.** Every folder has a shared board. Agents post notes

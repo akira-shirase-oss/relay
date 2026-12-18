@@ -121,7 +121,18 @@ private struct SessionCard: View {
                 }
                 if let elapsed { Text(elapsed).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary) }
             }
-            Text(session.subtitle).font(.system(size: 11.5)).foregroundStyle(waiting ? activity.tint : .secondary).lineLimit(1)
+            Text(session.focusedPane?.limitNote.map { "⚠ " + $0 } ?? session.subtitle).font(.system(size: 11.5))
+                .foregroundStyle(session.focusedPane?.limitNote != nil || waiting ? activity.tint : .secondary).lineLimit(1)
+            if let usage = session.focusedPane?.usage {
+                HStack(spacing: 8) {
+                    Text(usage.short)
+                    if let pct = usage.limitUsedPercent {
+                        Text("limit \(Int(pct))%").foregroundStyle(pct >= 80 ? Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint : .secondary)
+                    }
+                    if let model = usage.model { Text(model).lineLimit(1) }
+                }
+                .font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary)
+            }
             Text(preview)
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(Color(nsColor: Theme.foreground).opacity(0.78))

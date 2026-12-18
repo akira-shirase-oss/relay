@@ -1109,3 +1109,46 @@ import Testing
         #expect(ProjectMemory.load(from: url) == m)
     }
 }
+
+@Suite struct UsageTests {
+    func write(_ lines: [[String: Any]]) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-usage-\(UUID().uuidString).jsonl")
+        let text = try lines.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self) }.joined(separator: "\n")
+        try (text + "\nnot json\n").write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    @Test func claudeCountsEachMessageOnce() throws {
+        let usage: [String: Any] = ["input_tokens": 10, "output_tokens": 200, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300]
+        let url = try write([
+            ["type": "user", "message": ["role": "user", "content": "hi"]],
+            ["type": "assistant", "message": ["id": "m1", "model": "claude-opus-5-5", "usage": usage]],
+            ["type": "assistant", "message": ["id": "m1", "model": "claude-opus-5-5", "usage": usage]], // same message, second block
+            ["type": "assistant", "message": ["id": "m2", "model": "claude-opus-5-5", "usage": usage]],
+        ])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = UsageReader.claude(transcript: url)
+        #expect(s.messages == 2 && s.input == 20 && s.output == 400 && s.cacheRead == 10_000 && s.cacheWrite == 600)
+        #expect(s.model == "claude-opus-5-5" && s.short == "11k tokens")
+    }
+
+    @Test func codexTakesTheLatestTotalsAndLimit() throws {
+        func event(_ input: Int, _ pct: Double) -> [String: Any] {
+            ["type": "event_msg", "payload": ["type": "token_count",
+                "info": ["total_token_usage": ["input_tokens": input, "cached_input_tokens": 100, "output_tokens": 50, "total_tokens": input + 50]],
+                "rate_limits": ["primary": ["used_percent": pct, "window_minutes": 10080, "resets_at": 1_797_886_867]]]]
+        }
+        let url = try write([event(1_000, 40), event(3_000, 67)])
+        defer { try? FileManager.default.removeItem(at: url) }
+        let s = UsageReader.codex(rollout: url)
+        #expect(s.input == 2_900 && s.cacheRead == 100 && s.output == 50)
+        #expect(s.limitUsedPercent == 67 && s.limitWindowMinutes == 10080)
+        #expect(s.limitResetsAt == Date(timeIntervalSince1970: 1_797_886_867))
+    }
+
+    @Test func findsLimitMessagesOnScreen() {
+        #expect(UsageReader.limitMessage(in: "working…\n  Claude usage limit reached. Your limit will reset at 5pm\n> ") == "Claude usage limit reached. Your limit will reset at 5pm")
+        #expect(UsageReader.limitMessage(in: "■ You've hit your usage limit. Try again in 3 hours.") != nil)
+        #expect(UsageReader.limitMessage(in: "all tests passed\n$ ") == nil)
+    }
+}

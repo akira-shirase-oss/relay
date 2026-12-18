@@ -25,7 +25,13 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       `relay remember/memory/forget`, agents forget only their own entries,
       `relay memory export` → .relay/MEMORY.md, Memory view in the Team tab;
       end-to-end run
-- [ ] 5. Usage and limits
+- [x] 5. Usage and limits (0.6.1): tokens from Claude transcripts (each
+      message once) and Codex rollouts, Codex limit % and reset time;
+      refreshed after each turn and once a minute only when the file
+      changed; notifications at 80 % and 95 %; limit messages on screen
+      noted and notified; Overview cards and `relay usage`; Continue on
+      Another Account (default login without CLAUDE_CONFIG_DIR); verified
+      against real records (3.8M tokens, 67 % matched the file)
 - [ ] 6. Phone notifications (ntfy, opt-in)
 
 ## 0.7.0: safety and automation

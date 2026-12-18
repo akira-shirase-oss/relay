@@ -121,6 +121,7 @@ final class Pane: Identifiable {
         if let agent, let resume = AgentHooks.resumeCommand(agent: agent, conversation: conversation) {
             resumeCommand = resume
         }
+        if let conversation = conversation.flatMap(AgentHooks.safeConversationID) { conversationID = conversation }
         if state.isEmpty { return true } // SessionStart: only the conversation id
         guard let status = AgentHooks.status(state: state, reason: reason.map(PaneDelegate.clean)) else { return false }
         let hint = agent.flatMap { name in AgentCatalog.known.first { $0.command == name } }
@@ -139,6 +140,44 @@ final class Pane: Identifiable {
         var text = rows.map { $0.text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
         while text.last?.isEmpty == true { text.removeLast() }
         return text.joined(separator: "\n")
+    }
+
+    /// Usage and limits for the agent's conversation (PRD 5).
+    var usage: UsageSummary?
+    var limitNote: String?
+    @ObservationIgnored var usageFile: URL?
+    @ObservationIgnored var usageFileStamp: Date?
+    @ObservationIgnored var warnedLimitPercent: Double = 0
+    /// The agent's conversation id (from hooks or found in its files).
+    @ObservationIgnored var conversationID: String?
+
+    /// The running agent and its conversation, if Relay can tell.
+    func findConversation() -> (agent: String, id: String, directory: String, startedAt: Date)? {
+        guard let block = tracker.blocks.last(where: { $0.agent != nil }), let agent = block.agent,
+              let directory = block.directory ?? self.directory,
+              SSH.host(inCommandLine: block.command) == nil, Sandboxes.name(inCommandLine: block.command) == nil else { return nil }
+        if let conversationID { return (agent.command, conversationID, directory, block.startedAt) }
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let id: String?
+        switch agent.command {
+        case "claude":
+            id = Conversations.claudeConversation(directory: directory, startedAt: block.startedAt, configDirectories: Pane.claudeConfigs)
+        case "codex":
+            id = Conversations.codexConversation(directory: directory, startedAt: block.startedAt,
+                                                 sessionsRoot: home.appendingPathComponent(".codex/sessions"))
+        default:
+            id = nil
+        }
+        guard let id else { return nil }
+        conversationID = id
+        return (agent.command, id, directory, block.startedAt)
+    }
+
+    static var claudeConfigs: [URL] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        var configs = [home.appendingPathComponent(".claude"), home.appendingPathComponent(".claude-personal")]
+        if let custom = ProcessInfo.processInfo.environment["CLAUDE_CONFIG_DIR"] { configs.insert(URL(fileURLWithPath: custom), at: 0) }
+        return configs
     }
 
     /// The command that resumes the running agent's conversation: from its

@@ -68,7 +68,7 @@ case .request(let request, let json):
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         do { try text.write(to: url, atomically: true, encoding: .utf8) } catch { fail("relay: \(error.localizedDescription)") }
         print("wrote \(url.path)")
-    case .review, .claim, .release, .claims, .checksLast, .remember, .memory, .forget:
+    case .review, .claim, .release, .claims, .checksLast, .remember, .memory, .forget, .usage:
         print(response.text ?? "")
     case .key:
         break

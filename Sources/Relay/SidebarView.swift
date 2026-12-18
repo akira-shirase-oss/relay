@@ -281,6 +281,14 @@ struct SidebarView: View {
             Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: directory) }
         }
         Button("Export Transcript…") { store.select(session.id); onExportTranscript() }
+        if session.focusedPane?.blocks.last?.agent?.command == "claude" {
+            Menu("Continue on Another Account") {
+                ForEach(SessionStore.claudeAccounts(), id: \.dir) { account in
+                    Button(account.name) { store.continueOnAccount(session, account: account.dir) }
+                }
+            }
+            .help("Ends this Claude conversation here and resumes it with another of your logins. Using several accounts to get around limits may be against the provider's terms; that is your call.")
+        }
         if let sandbox = session.sandboxName {
             Divider()
             Button("Open Sandbox Browser") { SandboxActions.openBrowser(sandbox) }
