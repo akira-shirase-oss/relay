@@ -424,3 +424,60 @@ import Testing
                 == .request(ControlRequest(command: .board, lines: 30, folder: "api"), json: false))
     }
 }
+
+@Suite struct SSHTests {
+    @Test func hostsFromConfig() {
+        let config = """
+        Host devbox gpu-1
+          HostName 10.0.0.5
+        Host *.internal !bad
+        Host=staging
+        # Host commented
+        Host *
+          ServerAliveInterval 60
+        """
+        #expect(SSH.hosts(fromConfig: config) == ["devbox", "gpu-1", "staging"])
+    }
+
+    @Test func buildsAQuotedCommand() {
+        #expect(SSH.command(host: "devbox", remote: nil) == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -t devbox")
+        #expect(SSH.command(host: "devbox", remote: "cd app && claude").hasSuffix("-t devbox 'cd app && claude'"))
+        #expect(SSH.quote("it's") == #"'it'\''s'"#)
+    }
+
+    @Test func parsesSSHLines() {
+        #expect(SSH.parse(["ssh", "-p", "2222", "-tt", "devbox", "claude"])! == ("devbox", "claude"))
+        #expect(SSH.parse(["ssh", "-o", "X=1", "user@host"])! == ("user@host", nil))
+        #expect(SSH.parse(["ls"]) == nil)
+        #expect(SSH.parse(["ssh", "-p", "22"]) == nil)
+    }
+
+    @Test func remoteAndChainedAgentsAreDetected() {
+        func agent(_ line: String) -> String? { AgentCatalog.agent(forCommandLine: line)?.command }
+        #expect(agent("ssh -t devbox claude") == "claude")
+        #expect(agent(SSH.command(host: "gpu-1", remote: "cd app && codex --full-auto")) == "codex")
+        #expect(agent("cd ~/app && claude") == "claude")
+        #expect(agent("export X=1; gemini") == "gemini")
+        #expect(agent("ssh devbox") == nil)
+        #expect(agent("PATH=/x:$PATH ssh -t devbox claude") == "claude")
+        #expect(SSH.host(inCommandLine: "TERM=xterm ssh -p 22 devbox") == "devbox")
+        #expect(SSH.host(inCommandLine: "cd x && ssh gpu") == "gpu")
+        #expect(SSH.host(inCommandLine: "npm test") == nil)
+        #expect(agent("npm test && claude") == nil, "only the first real command counts")
+        #expect(agent("echo 'a && claude'") == nil)
+    }
+}
+
+@Suite struct SSHCommandLineTests {
+    @Test func newWithSSHRunsTheCommandRemotely() throws {
+        guard case .request(let r, _) = try CommandLineParser.parse(["new", "--ssh", "devbox", "--", "cd", "app", "&&", "claude"]) else {
+            Issue.record(); return
+        }
+        #expect(r.text == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -t devbox 'cd app && claude'")
+        #expect(r.title == nil)
+        #expect(AgentCatalog.agent(forCommandLine: r.text!)?.command == "claude")
+        guard case .request(let shell, _) = try CommandLineParser.parse(["new", "--ssh", "gpu-1"]) else { Issue.record(); return }
+        #expect(shell.text == "ssh -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -t gpu-1")
+        #expect(shell.title == "gpu-1")
+    }
+}

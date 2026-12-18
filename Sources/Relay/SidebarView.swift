@@ -140,6 +140,12 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                             .help("Opened by \(session.openedBy ?? "") with the relay command")
                     }
+                    if let host = session.remoteHost {
+                        Image(systemName: "globe")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .help("Running on \(host) over SSH")
+                    }
                     if session.worktree != nil {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 9))

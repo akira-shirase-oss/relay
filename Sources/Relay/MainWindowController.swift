@@ -231,6 +231,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self?.store.newSession(in: recent)
             })
         }
+        // Remote machines from ~/.ssh/config: a shell there, or an agent.
+        for host in SSH.configuredHosts() {
+            items.append(PaletteItem(id: "ssh-\(host)", kind: .session, title: "SSH: \(host)",
+                                     subtitle: "Open a shell on \(host)", symbol: "globe", shortcut: nil) { [weak self] _ in
+                self?.store.newSession(command: SSH.command(host: host, remote: nil), title: host)
+            })
+            for agent in AppEnvironment.shared.installedAgents.prefix(2) {
+                items.append(PaletteItem(id: "ssh-\(host)-\(agent.command)", kind: .agent,
+                                         title: "Start \(agent.name) on \(host)", subtitle: "over SSH",
+                                         symbol: "globe", shortcut: nil) { [weak self] _ in
+                    self?.store.newSession(command: SSH.command(host: host, remote: agent.command))
+                })
+            }
+        }
         let actions: [(String, String, String?, () -> Void)] = [
             ("Jump to session that needs you", "bell", "⌘J", { [weak self] in self?.store.selectNextNeedingAttention() }),
             ("Split right", "rectangle.split.2x1", "⌘D", { [weak self] in self?.store.splitFocused(.horizontal) }),

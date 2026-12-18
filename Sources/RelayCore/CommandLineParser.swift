@@ -33,11 +33,12 @@ public enum CommandLineParser {
     keep them after the command that opened them has finished.
 
     USAGE
-      relay new [-d DIR] [-t TITLE] [--folder NAME] [--focus] [--] [COMMAND...]
+      relay new [-d DIR] [-t TITLE] [--folder NAME] [--ssh HOST] [--focus] [--] [COMMAND...]
           Open a session (in DIR, default: the current folder) and run COMMAND.
           Opens in the background unless --focus is given. Prints the session id.
           --folder puts it in that sidebar folder (created if missing); without
           it, a session opened from inside Relay goes next to the one that asked.
+          --ssh runs COMMAND (or a shell) on HOST over ssh, e.g. --ssh devbox -- claude.
       relay list [--json]
           List sessions: number, id, state, title and what each is doing.
       relay read [SESSION] [-n LINES]
@@ -97,6 +98,7 @@ public enum CommandLineParser {
 
         case "new", "open":
             var request = ControlRequest(command: .new, focus: false, parent: here, workingDirectory: currentDirectory)
+            var sshHost: String?
             var json = false
             loop: while let arg = args.first {
                 switch arg {
@@ -104,6 +106,7 @@ public enum CommandLineParser {
                 case "-t", "--title": args.removeFirst(); request.title = try value(&args, for: arg)
                 case "--focus", "-f": args.removeFirst(); request.focus = true
                 case "--folder", "-F": args.removeFirst(); request.folder = try value(&args, for: arg)
+                case "--ssh": args.removeFirst(); sshHost = try value(&args, for: arg)
                 case "--json": args.removeFirst(); json = true
                 case "--": args.removeFirst(); break loop
                 default:
@@ -112,7 +115,13 @@ public enum CommandLineParser {
                 }
             }
             let command = args.joined(separator: " ")
-            request.text = command.isEmpty ? nil : command
+            if let sshHost {
+                // The command runs on the host; the local session runs ssh.
+                request.text = SSH.command(host: sshHost, remote: command.isEmpty ? nil : command)
+                request.title = request.title ?? (command.isEmpty ? sshHost : nil)
+            } else {
+                request.text = command.isEmpty ? nil : command
+            }
             return .request(request, json: json)
 
         case "list", "ls":

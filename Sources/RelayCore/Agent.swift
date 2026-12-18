@@ -53,7 +53,44 @@ public enum AgentCatalog {
     /// (`npx`, `sudo`, `time`, `pnpm dlx`...), flags given to those wrappers,
     /// paths (`~/bin/claude`) and npm package specs (`@openai/codex@latest`).
     public static func agent(forCommandLine line: String) -> Agent? {
-        var words = tokenize(line)[...]
+        // `cd dir && claude`, `export X=1; codex`: skip set-up commands.
+        for segment in segments(line) {
+            let words = Array(tokenize(segment).drop(while: isAssignment))
+            guard let first = words.first else { continue }
+            if setUpCommands.contains(first) { continue }
+            // `ssh -t devbox claude` / `ssh host 'cd x && codex'`: the agent
+            // runs remotely; detect it from the remote command.
+            if let remote = SSH.parse(words)?.remote { return agent(forCommandLine: remote) }
+            return agent(words: words)
+        }
+        return nil
+    }
+
+    static let setUpCommands: Set<String> = ["cd", "export", "source", ".", "pushd", "set", "unset"]
+
+    /// Splits on `&&`, `||`, `;` and newlines outside quotes.
+    static func segments(_ line: String) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var quote: Character?
+        var chars = Array(line)[...]
+        while let c = chars.popFirst() {
+            if let q = quote {
+                current.append(c)
+                if c == q { quote = nil }
+                continue
+            }
+            if c == "'" || c == "\"" { quote = c; current.append(c); continue }
+            if c == ";" || c == "\n" { parts.append(current); current = ""; continue }
+            if (c == "&" || c == "|"), chars.first == c { chars.removeFirst(); parts.append(current); current = ""; continue }
+            current.append(c)
+        }
+        parts.append(current)
+        return parts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+    }
+
+    private static func agent(words list: [String]) -> Agent? {
+        var words = list[...]
         while let word = words.first {
             if isAssignment(word) {
                 words.removeFirst() // VAR=value
