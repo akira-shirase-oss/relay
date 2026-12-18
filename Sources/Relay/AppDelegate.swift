@@ -12,6 +12,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = buildMenu()
         AppEnvironment.shared.discoverLoginPath()
+        Updater.shared.schedule()
+        Updater.shared.autoInstallForTesting(store: store)
         Notifier.shared.setUp()
         Notifier.shared.onOpenSession = { [weak self] id in
             self?.store.select(id)
@@ -46,6 +48,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // The user already confirmed the restart in the update dialog.
+        if Updater.shared.isRestartingForUpdate { return .terminateNow }
         let running = store.runningCount
         guard running > 0 else { return .terminateNow }
         let alert = NSAlert()
@@ -82,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
     @objc func toggleResume(_ sender: Any?) { store.resumeAgents.toggle() }
+    @objc func checkForUpdates(_ sender: Any?) { Updater.shared.check(userInitiated: true) }
+    @objc func toggleAutoUpdates(_ sender: Any?) { Updater.shared.checksAutomatically.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
     @objc func toggleOverview(_ sender: Any?) { windowController.toggleOverview() }
@@ -109,6 +115,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         case #selector(toggleGPU(_:)):
             item.state = Theme.gpuRendering ? .on : .off
             item.toolTip = "Smoother drawing of heavy output; off saves about 20–30 MB"
+            return true
+        case #selector(toggleAutoUpdates(_:)):
+            item.state = Updater.shared.checksAutomatically ? .on : .off
             return true
         case #selector(toggleResume(_:)):
             item.state = store.resumeAgents ? .on : .off
@@ -147,6 +156,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let app = submenu(main, "Relay")
         app.addItem(withTitle: "About Relay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
+        app.addItem(withTitle: "Check for Updates Automatically", action: #selector(toggleAutoUpdates(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Restore Sessions at Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")
         app.addItem(withTitle: "Resume Agent Conversations", action: #selector(toggleResume(_:)), keyEquivalent: "")

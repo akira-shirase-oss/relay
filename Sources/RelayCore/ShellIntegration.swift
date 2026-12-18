@@ -134,5 +134,17 @@ public enum ShellIntegration {
 }
 
 public enum RelayVersion {
-    public static let current = "0.1.0"
+    /// Used when no app bundle is around (tests, `swift run`).
+    public static let fallback = "0.0.0"
+
+    /// The version from Relay.app's Info.plist (stamped from VERSION by
+    /// scripts/bundle.sh), for the app and for `relay` inside it.
+    public static let current: String = {
+        if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String { return v }
+        // The relay command lives in Relay.app/Contents/Helpers.
+        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let plist = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
+        if let dict = NSDictionary(contentsOf: plist), let v = dict["CFBundleShortVersionString"] as? String { return v }
+        return fallback
+    }()
 }

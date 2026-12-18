@@ -323,6 +323,7 @@ struct SidebarView: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
+            updateBanner
             Divider()
             HStack(spacing: 12) {
                 Button(action: onNewSession) { Label("New session", systemImage: "plus") }
@@ -349,6 +350,34 @@ struct SidebarView: View {
             .font(.system(size: 12))
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
+        }
+    }
+
+    /// "Update available" in the sidebar, as soon as a check finds one.
+    @ViewBuilder private var updateBanner: some View {
+        switch Updater.shared.state {
+        case .available(let release):
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color(nsColor: Theme.accent))
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Relay \(release.version) is available").font(.system(size: 12, weight: .medium))
+                    Text("You have \(Updater.shared.current)").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Install") { Updater.shared.install(release, store: store) }
+                    .controlSize(.small)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(Color(nsColor: Theme.accent).opacity(0.12))
+        case .installing(let step):
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(step).font(.system(size: 12))
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+        default:
+            EmptyView()
         }
     }
 

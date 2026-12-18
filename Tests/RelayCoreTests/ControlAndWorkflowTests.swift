@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import RelayCore
@@ -710,5 +711,43 @@ import Testing
         guard case .request(let r, _) = try CommandLineParser.parse(["send", "--no-enter", "2", "draft"]) else { Issue.record(); return }
         #expect(r.noEnter == true && r.text == "draft")
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["send", "2", ""]) }
+    }
+}
+
+@Suite struct UpdateTests {
+    func release(tag: String = "v0.3.0", host: String = "github.com", draft: Bool = false) -> Data {
+        try! JSONSerialization.data(withJSONObject: [
+            "tag_name": tag, "draft": draft, "prerelease": false, "body": "notes",
+            "assets": [["name": "Relay.zip", "browser_download_url": "https://\(host)/a/Relay.zip"],
+                       ["name": "Relay.zip.sig", "browser_download_url": "https://\(host)/a/Relay.zip.sig"]]])
+    }
+
+    @Test func versionsCompare() {
+        #expect(SemanticVersion("v0.10.0")! > SemanticVersion("0.9.9")!)
+        #expect(SemanticVersion("1.2")! == SemanticVersion("1.2.0")!)
+        #expect(SemanticVersion("1.2.3-beta")?.description == "1.2.3")
+        #expect(SemanticVersion("one") == nil && SemanticVersion("1.-2.0") == nil && SemanticVersion("") == nil)
+    }
+
+    @Test func parsesOnlyUsableReleases() {
+        #expect(Updates.parseLatest(release())?.version == SemanticVersion("0.3.0"))
+        #expect(Updates.parseLatest(release(host: "objects.githubusercontent.com")) != nil)
+        #expect(Updates.parseLatest(release(host: "evil.example.com")) == nil, "downloads only from GitHub")
+        #expect(Updates.parseLatest(release(draft: true)) == nil)
+        #expect(Updates.parseLatest(release(tag: "latest")) == nil)
+        #expect(Updates.parseLatest(Data("{}".utf8)) == nil)
+    }
+
+    @Test func onlyCorrectlySignedZipsVerify() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let pub = key.publicKey.rawRepresentation.base64EncodedString()
+        let zip = Data("the app".utf8)
+        let sig = try Updates.sign(zip, privateKey: key.rawRepresentation.base64EncodedString())
+        #expect(Updates.verify(zip, signature: sig, publicKey: pub))
+        #expect(!Updates.verify(Data("tampered".utf8), signature: sig, publicKey: pub), "changed zip")
+        let other = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+        #expect(!Updates.verify(zip, signature: sig, publicKey: other), "wrong key")
+        #expect(!Updates.verify(zip, signature: "not base64!", publicKey: pub))
+        #expect(!Updates.verify(zip, signature: sig), "the real Relay key did not sign this")
     }
 }

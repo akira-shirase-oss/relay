@@ -6,7 +6,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-VERSION="0.1.0"
+VERSION="$(tr -d '[:space:]' < VERSION)"
 BUNDLE_ID="io.github.akira-shirase-oss.relay"
 APP="build/Relay.app"
 

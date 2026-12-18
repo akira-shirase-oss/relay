@@ -55,6 +55,17 @@ sidebar.
   or Zed; saved prompts (`relay prompt …`, ⌘K); Export Transcript (⇧⌘E);
   ⌘F search; ⌃` shows or hides Relay from anywhere.
 
+## Updates
+
+Relay checks GitHub for a newer release at launch and every 6 hours (Relay ▸
+Check for Updates Automatically turns this off; it is the only network call
+Relay makes). An update shows in the sidebar; **Install** downloads it,
+verifies its Ed25519 signature against the key built into the app, swaps the
+app (putting the old one back on any failure) and relaunches, with sessions
+restored. Releases are made with `scripts/release.sh X.Y.Z`, which signs with
+a key kept outside the repository and refuses to publish a zip the app would
+reject.
+
 ## Memory
 
 Measured with `footprint` on an M2 Pro: one session 70 MB (54 MB with View ▸
