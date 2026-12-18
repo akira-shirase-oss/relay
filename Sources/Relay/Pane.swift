@@ -94,6 +94,14 @@ final class Pane: Identifiable {
     }
 
     /// Exact status from an agent hook (`relay hook`, `relay status`).
+    /// Relay's permission decisions for this pane's agent, newest last.
+    private(set) var approvals: [PermissionDecision] = []
+
+    func recordDecision(_ decision: PermissionDecision) {
+        approvals.append(decision)
+        if approvals.count > 300 { approvals.removeFirst(approvals.count - 300) }
+    }
+
     /// The agent's last full reply, and how many replies it has finished.
     private(set) var lastReply: String?
     private(set) var replyCount = 0

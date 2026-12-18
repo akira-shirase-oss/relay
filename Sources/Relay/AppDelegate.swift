@@ -87,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
     @objc func toggleResume(_ sender: Any?) { store.resumeAgents.toggle() }
     @objc func checkForUpdates(_ sender: Any?) { Updater.shared.check(userInitiated: true) }
+    @objc func showSettings(_ sender: Any?) { SettingsWindow.shared.show(store: store) }
     @objc func toggleAutoUpdates(_ sender: Any?) { Updater.shared.checksAutomatically.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
@@ -161,6 +162,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let app = submenu(main, "Relay")
         app.addItem(withTitle: "About Relay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(withTitle: "Check for Updates…", action: #selector(checkForUpdates(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Settings…", action: #selector(showSettings(_:)), keyEquivalent: ",")
         app.addItem(withTitle: "Check for Updates Automatically", action: #selector(toggleAutoUpdates(_:)), keyEquivalent: "")
         app.addItem(.separator())
         app.addItem(withTitle: "Restore Sessions at Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")

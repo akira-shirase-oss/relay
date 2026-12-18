@@ -13,6 +13,9 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case share, board, message, inbox, peers, context
         /// Press a key in a session; read the agent's last full reply.
         case key, reply
+        /// A Claude tool request to decide (PreToolUse); the flags an agent
+        /// starts with under the current Agent Permissions mode.
+        case permission, flags
     }
 
     public var command: Command

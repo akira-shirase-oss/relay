@@ -264,6 +264,10 @@ public enum CommandLineParser {
             guard let here else { throw CLIUsageError(message: "relay peers: run it inside a Relay session") }
             return .request(ControlRequest(command: .peers, session: here), json: args.contains("--json"))
 
+        case "flags":
+            guard let agent = args.popFirst() else { throw CLIUsageError(message: "relay flags AGENT") }
+            return .request(ControlRequest(command: .flags, text: agent), json: false)
+
         case "hook":
             guard let source = args.popFirst() else { throw CLIUsageError(message: "relay hook: claude or codex") }
             // Codex appends the event JSON as the last argument; anything after

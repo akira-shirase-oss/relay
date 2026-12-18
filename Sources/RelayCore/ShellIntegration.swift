@@ -72,6 +72,13 @@ public enum ShellIntegration {
       __relay_running=1
     }
 
+    # Settings > Agent Permissions: agents started here get the flags for the
+    # current mode (asked from Relay each time, so changes apply at once).
+    if [[ -n "$RELAY_CLI" && -x "$RELAY_CLI" ]]; then
+      claude() { command claude $("$RELAY_CLI" flags claude 2>/dev/null) "$@"; }
+      codex() { command codex $("$RELAY_CLI" flags codex 2>/dev/null) "$@"; }
+    fi
+
     # Run first so $? is still the command's exit status.
     precmd_functions=(__relay_precmd ${precmd_functions:#__relay_precmd})
     add-zsh-hook preexec __relay_preexec

@@ -71,6 +71,7 @@ final class AppEnvironment {
         // rebuilds PATH.
         if let helpersDirectory {
             env["PATH"] = (env["PATH"].map { $0 + ":" } ?? "") + helpersDirectory
+            env["RELAY_CLI"] = helpersDirectory + "/relay"
         }
         return env.map { "\($0.key)=\($0.value)" }
     }

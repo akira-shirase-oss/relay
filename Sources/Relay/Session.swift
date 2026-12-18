@@ -163,6 +163,12 @@ final class SessionStore {
     /// Where a new session goes in the sidebar.
     enum FolderChoice: Equatable { case sameAsSelected, none, folder(Folder.ID) }
     private(set) var selectedID: Session.ID?
+    /// Settings ▸ Agent Permissions.
+    var permissionMode: PermissionMode = (AppDefaults.isTestRun
+        ? ProcessInfo.processInfo.environment["RELAY_TEST_PERMISSION_MODE"].flatMap(PermissionMode.init(rawValue:)) : nil)
+        ?? PermissionMode(rawValue: AppDefaults.shared.string(forKey: "permissionMode") ?? "") ?? .ask {
+        didSet { AppDefaults.shared.set(permissionMode.rawValue, forKey: "permissionMode") }
+    }
     /// Nesting depth of each session in the sidebar.
     private(set) var depths: [Session.ID: Int] = [:]
     /// View ▸ Compact Sidebar: an icon-only rail.
@@ -725,6 +731,24 @@ extension SessionStore {
 
         case .share, .board, .message, .inbox, .peers, .context:
             return handleTeam(request)
+
+        case .flags:
+            // Sandboxes start agents with their own flags; this is the Mac.
+            return ControlResponse(text: permissionMode.flags(for: request.text ?? "").joined(separator: " "))
+
+        case .permission:
+            guard let session = session(matching: request.session), let pane = session.focusedPane,
+                  let tool = request.text else { return ControlResponse() }
+            let input = request.message.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+            let directory = request.workingDirectory ?? pane.directory ?? NSHomeDirectory()
+            let decision = PermissionPolicy.decide(tool: tool, input: input, projectDirectory: directory, mode: permissionMode)
+            pane.recordDecision(decision)
+            if decision.verdict == .deny {
+                Notifier.shared.post(title: "Relay blocked \(session.title)", body: "\(decision.reason): \(decision.summary)",
+                                     sessionID: session.id)
+            }
+            // Ask: print nothing, so the agent asks the user as usual.
+            return ControlResponse(text: decision.verdict == .ask ? nil : PermissionPolicy.claudeHookOutput(decision))
 
         case .folders:
             return ControlResponse(folders: folders)

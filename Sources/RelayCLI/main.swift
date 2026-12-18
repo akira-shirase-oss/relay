@@ -58,6 +58,10 @@ case .request(let request, let json):
         print("shared with the folder's board")
     case .reply:
         print(response.text ?? "")
+    case .flags:
+        if let flags = response.text, !flags.isEmpty { print(flags) }
+    case .permission:
+        break
     case .key:
         break
     case .message, .board, .inbox, .peers, .context:
@@ -77,6 +81,7 @@ case .request(let request, let json):
     }
 
 case .hook(let source, let payload, let then):
+    let stdinData: Data? = source == "claude" ? FileHandle.standardInput.readDataToEndOfFile().prefix(1 << 20) : nil
     // Chained notify program (Codex allows only one): run it with the same
     // event, without waiting, whether or not this is a Relay session.
     if let program = then.first, let payload {
@@ -91,11 +96,25 @@ case .hook(let source, let payload, let then):
     let report: AgentHooks.Report?
     switch source {
     case "claude":
-        report = AgentHooks.claude(FileHandle.standardInput.readDataToEndOfFile().prefix(1 << 20))
+        report = stdinData.flatMap(AgentHooks.claude)
     case "codex":
         report = payload.flatMap { AgentHooks.codex(Data($0.utf8)) }
     default:
         report = nil
+    }
+    // PreToolUse: Relay decides (Settings > Agent Permissions). If Relay is
+    // not running, print nothing: Claude then asks the user as usual.
+    if source == "claude", let input = stdinData,
+       let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
+       object["hook_event_name"] as? String == "PreToolUse", let tool = object["tool_name"] as? String {
+        var request = ControlRequest(command: .permission, session: session, text: tool)
+        request.workingDirectory = object["cwd"] as? String
+        request.message = (object["tool_input"]).flatMap { try? JSONSerialization.data(withJSONObject: $0) }
+            .map { String(decoding: $0, as: UTF8.self) }
+        if let reply = try? ControlSocket.send(request, to: socketPath, timeout: 3), let out = reply.text, !out.isEmpty {
+            print(out)
+        }
+        exit(0)
     }
     if let report {
         if report.wantsContext {

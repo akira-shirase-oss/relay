@@ -51,7 +51,7 @@ final class ChangesModel {
 }
 
 struct InspectorView: View {
-    enum Tab: String, CaseIterable { case blocks = "Blocks", team = "Team", changes = "Changes" }
+    enum Tab: String, CaseIterable { case blocks = "Blocks", team = "Team", approvals = "Approvals", changes = "Changes" }
 
     @Bindable var store: SessionStore
     var changes: ChangesModel
@@ -72,6 +72,7 @@ struct InspectorView: View {
             switch tab {
             case .blocks: blocks
             case .team: TeamView(store: store)
+            case .approvals: approvals
             case .changes: changesList
             }
         }
@@ -96,6 +97,31 @@ struct InspectorView: View {
                 BlockRow(block: block,
                          rerun: { pane?.send(command: block.command); focusTerminal() },
                          copy: { copy(block.command) })
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    // MARK: Approvals
+
+    @ViewBuilder private var approvals: some View {
+        let list = (pane?.approvals ?? []).reversed()
+        if list.isEmpty {
+            empty("No decisions yet",
+                  detail: "With Settings ▸ Agent Permissions on Relay decides or Full autonomy, each Claude Code action Relay allowed, blocked or left to you is listed here.")
+        } else {
+            List(Array(list.enumerated()), id: \.offset) { _, d in
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: d.verdict == .allow ? "checkmark.circle.fill" : d.verdict == .deny ? "xmark.octagon.fill" : "questionmark.circle")
+                        .foregroundStyle(d.verdict == .allow ? DiffColors.added : d.verdict == .deny ? DiffColors.removed : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(d.tool): \(d.summary)").font(.system(size: 11.5, design: .monospaced)).lineLimit(3)
+                        Text("\(d.reason) · \(d.at.formatted(date: .omitted, time: .standard))")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)

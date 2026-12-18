@@ -59,6 +59,22 @@ sidebar.
   or Zed; saved prompts (`relay prompt …`, ⌘K); Export Transcript (⇧⌘E);
   ⌘F search; ⌃` shows or hides Relay from anywhere.
 
+## Agent Permissions (Settings, ⌘,)
+
+- **Ask:** agents ask as usual.
+- **Relay decides:** Relay answers Claude Code's permission requests through
+  its `PreToolUse` hook. Reading, editing inside the project, git (not push),
+  tests, builds and package installs are allowed; dangerous actions are
+  blocked (sudo, deleting / or home, force-push, `curl … | sh`, keys and
+  keychains, and any attempt by an agent to change its own permissions);
+  everything else still asks you. Codex runs with `--full-auto`.
+- **Full autonomy:** `--dangerously-skip-permissions` /
+  `--dangerously-bypass-approvals-and-sandbox`, after an explicit one-time
+  confirmation; the block list still applies to Claude.
+
+Every decision is listed in the inspector's **Approvals** tab. There is
+deliberately no command to change the mode: only you can, in Settings.
+
 ## Updates
 
 Relay checks GitHub for a newer release at launch and every 6 hours (Relay ▸

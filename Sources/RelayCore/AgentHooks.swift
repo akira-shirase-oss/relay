@@ -101,7 +101,7 @@ public enum AgentHooks {
     // MARK: Installing
 
     /// The Claude Code events Relay listens to.
-    public static let claudeEvents = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop"]
+    public static let claudeEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"]
 
     /// Claude Code's hook output that adds `context` to what Claude sees.
     public static func claudeContextOutput(event: String, context: String) -> String {
