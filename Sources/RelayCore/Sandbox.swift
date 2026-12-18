@@ -10,7 +10,7 @@ import Foundation
 /// keychain or other projects. Its desktop is served on 127.0.0.1 only,
 /// behind a random per-sandbox password.
 public struct SandboxSpec: Equatable, Sendable {
-    public static let image = "relay-sandbox:1"
+    public static let image = "relay-sandbox:2"
     public static let label = "io.github.akira-shirase-oss.relay.sandbox"
 
     public var name: String

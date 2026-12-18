@@ -16,5 +16,5 @@ websockify --web /usr/share/novnc 6080 127.0.0.1:5900 >/dev/null 2>&1 &
 # the isolation boundary (a seccomp profile could restore both; see AGENTS.md).
 chromium --no-sandbox --test-type --no-first-run --force-device-scale-factor=2 --no-default-browser-check --user-data-dir="$HOME/browser-profile" \
   --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 \
-  --window-position=0,0 --window-size=2880,1800 --start-maximized about:blank >/dev/null 2>&1 &
+  --window-position=0,0 --window-size=1440,880 --start-maximized about:blank >/dev/null 2>&1 &
 exec sleep infinity
