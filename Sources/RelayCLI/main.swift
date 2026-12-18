@@ -56,6 +56,10 @@ case .request(let request, let json):
         print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
     case .share:
         print("shared with the folder's board")
+    case .reply:
+        print(response.text ?? "")
+    case .key:
+        break
     case .message, .board, .inbox, .peers, .context:
         print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
     case .send, .focus, .notify, .run, .status:
@@ -72,7 +76,15 @@ case .request(let request, let json):
         if let s = response.session { print("closed \(s.id)") }
     }
 
-case .hook(let source, let payload):
+case .hook(let source, let payload, let then):
+    // Chained notify program (Codex allows only one): run it with the same
+    // event, without waiting, whether or not this is a Relay session.
+    if let program = then.first, let payload {
+        let chained = Process()
+        chained.executableURL = URL(fileURLWithPath: program.hasPrefix("/") ? program : "/usr/bin/env")
+        chained.arguments = (program.hasPrefix("/") ? [] : [program]) + Array(then.dropFirst()) + [payload]
+        try? chained.run()
+    }
     // Called by the agent on every event: it must be quick and must never
     // fail, or the agent would show hook errors. Outside Relay it does nothing.
     guard let session = environment["RELAY_SESSION_ID"] else { exit(0) }
@@ -101,6 +113,7 @@ case .hook(let source, let payload):
             var request = ControlRequest(command: .status, session: session, text: report.reason,
                                          state: report.state, agent: report.agent)
             request.conversation = report.conversation
+            request.message = report.fullMessage
             _ = try? ControlSocket.send(request, to: socketPath, timeout: 2)
         }
     }
@@ -250,6 +263,35 @@ case .workflowSave(let name, let keys, let scope, let description, let replace):
         fail("relay: \(error)")
     }
 
+case .ask(let session, let prompt, let timeout):
+    // Remember how many replies the agent has finished, send, then wait for
+    // the count to go up (the Stop hook) and print the new reply in full.
+    func find() -> SessionInfo? {
+        call(ControlRequest(command: .list)).sessions?.first { $0.id == session.lowercased() || String($0.number) == session }
+    }
+    guard let before = find() else { fail("relay ask: no session \(session) (see relay list)") }
+    _ = call(ControlRequest(command: .send, session: session, text: prompt))
+    let started = Date()
+    var sawReply = false
+    while Date().timeIntervalSince(started) < timeout {
+        Thread.sleep(forTimeInterval: 0.5)
+        guard let now = find() else { fail("relay ask: session \(session) was closed") }
+        if (now.replyCount ?? 0) > (before.replyCount ?? 0) { sawReply = true; break }
+        // Without hooks there is no reply signal: stop when the agent waits again.
+        if before.replyCount == nil || before.replyCount == 0, Date().timeIntervalSince(started) > 3,
+           now.state == "waiting" || now.state == "idle", before.state != "running" {
+            break
+        }
+    }
+    if sawReply, let reply = call(ControlRequest(command: .reply, session: session)).text {
+        print(reply)
+    } else {
+        let screen = call(ControlRequest(command: .read, session: session, lines: 200)).text ?? ""
+        FileHandle.standardError.write(Data("relay ask: no reply signal (install the hooks for full replies); the screen follows\n".utf8))
+        print(screen)
+        if Date().timeIntervalSince(started) >= timeout { exit(124) }
+    }
+
 case .wait(let session, let timeout, let json):
     let started = Date()
     // Give a just-typed command a moment to start before judging "idle".
@@ -316,7 +358,10 @@ func runSandbox(_ command: SandboxCommand) {
             guard let root = runAsync({ await Git().repositoryRoot(for: directory) }) else {
                 fail("relay: \(directory) is not in a git repository; the sandbox works on a worktree of one")
             }
-            let worktree = try runAsyncThrowing { try await Git().createWorktree(repositoryRoot: root, name: "sandbox-\(name)") }
+            // Reuse the sandbox's worktree if it survived an earlier `rm`.
+            let existing = Git.worktreePath(repositoryRoot: root, slug: Git.slug("sandbox-\(name)"))
+            let worktree = FileManager.default.fileExists(atPath: existing) ? existing
+                : try runAsyncThrowing { try await Git().createWorktree(repositoryRoot: root, name: "sandbox-\(name)") }
             let spec = SandboxSpec(name: name, workspace: worktree, viewerPort: Docker.freePort(),
                                    password: SandboxSpec.randomPassword())
             _ = try Docker.run(spec.runArguments)

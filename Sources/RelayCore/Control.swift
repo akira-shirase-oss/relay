@@ -11,6 +11,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         /// read your inbox, list the sessions in your folder, and the
         /// context a Claude hook adds to a prompt.
         case share, board, message, inbox, peers, context
+        /// Press a key in a session; read the agent's last full reply.
+        case key, reply
     }
 
     public var command: Command
@@ -49,6 +51,10 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var deliver: Bool?
     /// For `status`/`context`: the agent's conversation id, for resuming.
     public var conversation: String?
+    /// For `status`: the agent's full last message (from a hook).
+    public var message: String?
+    /// For `send`: type the text without pressing Return.
+    public var noEnter: Bool?
     /// For `inbox`: leave the messages unread.
     public var peek: Bool?
 
@@ -95,6 +101,9 @@ public struct SessionInfo: Codable, Equatable, Sendable {
     public var command: String?
     /// The sidebar folder it is in.
     public var folder: String?
+    /// How many full replies the agent has finished (from hooks); `relay ask`
+    /// waits for this to go up.
+    public var replyCount: Int?
     /// "metal" while on screen, "coretext" when hidden (diagnostics).
     public var renderer: String?
 
@@ -247,4 +256,15 @@ public enum ControlError: Error, CustomStringConvertible {
         case .connect(let m), .protocolError(let m): m
         }
     }
+}
+
+/// Named keys for `relay key`.
+public enum TerminalKey {
+    public static let bytes: [String: String] = [
+        "enter": "\r", "return": "\r", "esc": "\u{1B}", "escape": "\u{1B}", "tab": "\t",
+        "ctrl-c": "\u{03}", "ctrl-d": "\u{04}", "ctrl-z": "\u{1A}", "ctrl-l": "\u{0C}",
+        "up": "\u{1B}[A", "down": "\u{1B}[B", "right": "\u{1B}[C", "left": "\u{1B}[D",
+        "backspace": "\u{7F}", "space": " ", "y": "y", "n": "n",
+    ]
+    public static var names: [String] { bytes.keys.sorted() }
 }

@@ -70,6 +70,9 @@ final class Session: Identifiable {
     var remoteHost: String? { launchCommand.flatMap(SSH.host(inCommandLine:)) }
     /// The sandbox the session works in, if any.
     var sandboxName: String? { launchCommand.flatMap(Sandboxes.name(inCommandLine:)) }
+    /// The session's number for the `relay` command: given when it opens and
+    /// never reused or shifted (sidebar order and ⌘1…⌘9 may change).
+    var number = 0
     /// A short, stable id for the `relay` command.
     var shortID: String { String(id.uuidString.prefix(8)).lowercased() }
 
@@ -174,6 +177,7 @@ final class SessionStore {
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
+    @ObservationIgnored private var nextNumber = 0
     /// Folder boards, by folder id ("unfiled" for sessions outside folders).
     var boards: [String: Board] = [:]
 
@@ -202,6 +206,8 @@ final class SessionStore {
         let directory = directory ?? (folder == .sameAsSelected ? nil : folderDirectory)
         let pane = makePane()
         let session = Session(pane: pane)
+        nextNumber += 1
+        session.number = nextNumber
         session.customTitle = title
         session.worktree = worktree
         session.openedBy = openedBy
@@ -544,13 +550,14 @@ extension SessionStore {
 extension SessionStore {
     func session(matching key: String?) -> Session? {
         guard let key, !key.isEmpty else { return nil }
-        if let n = Int(key), sessions.indices.contains(n - 1) { return sessions[n - 1] }
+        // A number is the session's own stable number, never its position.
+        if let n = Int(key) { return sessions.first { $0.number == n } }
         let lower = key.lowercased()
         return sessions.first { $0.shortID == lower } ?? sessions.first { $0.shortID.hasPrefix(lower) && lower.count >= 4 }
     }
 
     func info(_ session: Session) -> SessionInfo {
-        let number = (sessions.firstIndex { $0.id == session.id } ?? 0) + 1
+        let number = session.number
         let lastExit = session.focusedPane?.blocks.last(where: { !$0.isRunning })?.exitCode
         let result = SessionInfo(state: session.activity.stateName, number: number, id: session.shortID,
                            title: session.title, directory: session.focusedPane?.directory,
@@ -559,6 +566,7 @@ extension SessionStore {
                            command: session.launchCommand ?? session.focusedPane?.blocks.first?.command,
                            folder: session.folderID.flatMap { id in folders.first { $0.id == id }?.name })
         var withRenderer = result
+        withRenderer.replyCount = session.focusedPane?.replyCount
         withRenderer.renderer = session.focusedPane.map { $0.terminal.isUsingMetalRenderer ? "metal" : "coretext" }
         return withRenderer
     }
@@ -607,8 +615,25 @@ extension SessionStore {
                 return .failure("no session \(request.session ?? "")")
             }
             guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
-            pane.send(command: text)
+            pane.send(command: text, pressReturn: request.noEnter != true)
             return ControlResponse(session: info(session))
+
+        case .key:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            guard let bytes = request.text.flatMap({ TerminalKey.bytes[$0] }) else { return .failure("unknown key") }
+            pane.press(bytes)
+            return ControlResponse(session: info(session))
+
+        case .reply:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            guard let reply = pane.lastReply else {
+                return .failure("no reply recorded for session \(session.number) yet (it needs Relay's hooks: relay hooks install claude|codex --write); relay read shows the screen")
+            }
+            return ControlResponse(session: info(session), text: reply)
 
         case .focus:
             guard let session = session(matching: request.session) else {
@@ -647,6 +672,7 @@ extension SessionStore {
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
                 return .failure("no session \(request.session ?? "")")
             }
+            if let message = request.message, !message.isEmpty { pane.recordReply(message) }
             guard pane.report(state: request.state ?? "", reason: request.text, agent: request.agent,
                               conversation: request.conversation) else {
                 return .failure("unknown state \(request.state ?? "")")
@@ -717,7 +743,7 @@ extension SessionStore {
     /// "Codex #3": the agent (or title) and the sidebar number, so a reply
     /// can name the session.
     func displayName(_ session: Session) -> String {
-        let number = (sessions.firstIndex { $0.id == session.id } ?? 0) + 1
+        let number = session.number
         return "\(session.activity.agent?.name ?? session.title) #\(number)"
     }
 

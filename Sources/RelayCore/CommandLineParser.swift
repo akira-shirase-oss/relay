@@ -15,9 +15,11 @@ public enum CLIAction: Equatable, Sendable {
     case workflowRemove(name: String)
     case workflowHelp
     /// `relay hook claude|codex [JSON]`: never fails, never blocks the agent.
-    case hook(source: String, payload: String?)
+    case hook(source: String, payload: String?, then: [String])
     case hooksInstall(agent: String?, write: Bool)
     case sandbox(SandboxCommand)
+    /// Send a prompt, wait for the agent's turn to end, print its full reply.
+    case ask(session: String, prompt: String, timeout: TimeInterval)
     case promptList
     case promptSave(name: String, text: String)
     case promptSend(name: String, session: String?)
@@ -48,8 +50,15 @@ public enum CommandLineParser {
           List sessions: number, id, state, title and what each is doing.
       relay read [SESSION] [-n LINES]
           Print the last LINES (default 40) lines of a session's screen.
-      relay send SESSION TEXT...
-          Type TEXT into a session and press Return.
+      relay send SESSION TEXT... [--no-enter]
+          Type TEXT into a session, then press Return (a moment later, so agents
+          do not treat it as a paste).
+      relay key SESSION enter|esc|ctrl-c|tab|up|down|y|n…
+          Press one key: submit, interrupt an agent (esc), stop a command (ctrl-c).
+      relay ask SESSION PROMPT... [--timeout SECONDS]
+          Send a prompt to an agent, wait for its turn to end, print its full reply.
+      relay reply SESSION
+          Print the agent's last full reply (needs Relay's hooks; see relay hooks).
       relay wait SESSION [--timeout SECONDS]
           Wait until the session's command or agent stops (finishes, exits, or
           waits for input). Exits with the last command's status.
@@ -86,7 +95,8 @@ public enum CommandLineParser {
           Sidebar folders that group sessions. A folder linked to DIR starts its
           sessions there. Removing a folder keeps its sessions open.
 
-    SESSION is a number from the sidebar (1, 2, …) or an id from `relay list`.
+    SESSION is a session's number (given when it opens, never reused) or an id,
+    both shown by `relay list`. Numbers are stable; sidebar positions are not.
     Inside a Relay session it defaults to that session where it is optional.
     States: idle, running, working (agent), waiting (agent needs you), exited.
 
@@ -163,10 +173,40 @@ public enum CommandLineParser {
             return .request(request, json: json)
 
         case "send", "type":
+            let noEnter = args.contains("--no-enter")
+            args = args.filter { $0 != "--no-enter" }[...]
             guard let session = args.popFirst() else { throw CLIUsageError(message: "relay send: missing SESSION") }
             let text = args.joined(separator: " ")
-            guard !text.isEmpty else { throw CLIUsageError(message: "relay send: missing TEXT") }
-            return .request(ControlRequest(command: .send, session: session, text: text), json: false)
+            guard !text.isEmpty else {
+                throw CLIUsageError(message: "relay send: missing TEXT (to press a key use relay key SESSION enter|esc|ctrl-c)")
+            }
+            var request = ControlRequest(command: .send, session: session, text: text)
+            request.noEnter = noEnter ? true : nil
+            return .request(request, json: false)
+
+        case "key", "press":
+            guard let session = args.popFirst(), let name = args.popFirst() else {
+                throw CLIUsageError(message: "relay key SESSION KEY (\(TerminalKey.names.joined(separator: ", ")))")
+            }
+            guard TerminalKey.bytes[name.lowercased()] != nil else {
+                throw CLIUsageError(message: "relay key: unknown key \(name); try \(TerminalKey.names.joined(separator: ", "))")
+            }
+            return .request(ControlRequest(command: .key, session: session, text: name.lowercased()), json: false)
+
+        case "reply":
+            guard let session = args.first(where: { !$0.hasPrefix("-") }) ?? here else {
+                throw CLIUsageError(message: "relay reply SESSION")
+            }
+            return .request(ControlRequest(command: .reply, session: session), json: args.contains("--json"))
+
+        case "ask":
+            var timeout: TimeInterval = 600
+            var rest: [String] = []
+            while let arg = args.popFirst() {
+                if arg == "--timeout" { timeout = TimeInterval(try value(&args, for: arg)) ?? 600 } else { rest.append(arg) }
+            }
+            guard rest.count >= 2 else { throw CLIUsageError(message: "relay ask SESSION PROMPT... [--timeout SECONDS]") }
+            return .ask(session: rest[0], prompt: rest.dropFirst().joined(separator: " "), timeout: timeout)
 
         case "close", "rm", "kill":
             guard let session = args.first(where: { !$0.hasPrefix("-") }) else {
@@ -226,7 +266,14 @@ public enum CommandLineParser {
 
         case "hook":
             guard let source = args.popFirst() else { throw CLIUsageError(message: "relay hook: claude or codex") }
-            return .hook(source: source, payload: args.last)
+            // Codex appends the event JSON as the last argument; anything after
+            // --then (before it) is the user's own notify program to chain.
+            let payload = args.last
+            var then: [String] = []
+            if let i = args.firstIndex(of: "--then") {
+                then = Array(args[args.index(after: i)..<args.index(before: args.endIndex)])
+            }
+            return .hook(source: source, payload: payload, then: then)
 
         case "hooks":
             let sub = args.popFirst()

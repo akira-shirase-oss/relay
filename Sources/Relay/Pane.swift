@@ -94,6 +94,15 @@ final class Pane: Identifiable {
     }
 
     /// Exact status from an agent hook (`relay hook`, `relay status`).
+    /// The agent's last full reply, and how many replies it has finished.
+    private(set) var lastReply: String?
+    private(set) var replyCount = 0
+
+    func recordReply(_ text: String) {
+        lastReply = text
+        replyCount += 1
+    }
+
     /// The command that resumes this pane's agent conversation, once known.
     private(set) var resumeCommand: String?
 
@@ -129,9 +138,16 @@ final class Pane: Identifiable {
         return text.suffix(lines).joined(separator: "\n")
     }
 
-    func send(command: String) {
-        terminal.send(txt: command + "\r")
+    /// Types `command`, then presses Return ~100 ms later. Sent together,
+    /// agents such as Codex take the burst as a paste and leave it unsent.
+    func send(command: String, pressReturn: Bool = true) {
+        terminal.send(txt: command)
+        guard pressReturn else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.terminal.send(txt: "\r") }
     }
+
+    /// A single key: Return, Escape, Ctrl-C…
+    func press(_ bytes: String) { terminal.send(txt: bytes) }
 
     func terminate() {
         marksObservation = nil

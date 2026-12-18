@@ -239,7 +239,8 @@ import Testing
 
     @Test func codexTurnComplete() {
         let r = AgentHooks.codex(Data(#"{"type":"agent-turn-complete","last-assistant-message":"Done: 3 files\nmore"}"#.utf8))
-        #expect(r == .init(state: "done", reason: "Done: 3 files", agent: "codex"))
+        #expect(r?.state == "done" && r?.reason == "Done: 3 files" && r?.agent == "codex")
+        #expect(r?.fullMessage == "Done: 3 files\nmore")
         #expect(AgentHooks.codex(Data(#"{"type":"other"}"#.utf8)) == nil)
     }
 
@@ -261,7 +262,12 @@ import Testing
         #expect(merged.contains("notify = [\"/r\", \"hook\", \"codex\"]\n"))
         #expect(merged.hasSuffix(toml))
         #expect(try AgentHooks.mergeCodexConfig(merged, relayPath: "/r") == nil)
-        #expect(throws: WorkflowError.self) { try AgentHooks.mergeCodexConfig("notify = [\"mine\"]\n", relayPath: "/r") }
+        // An existing notify is chained, not replaced.
+        let chained = try #require(try AgentHooks.mergeCodexConfig("notify = [\"/opt/cu\", 'notify']\n[x]\n", relayPath: "/r/relay"))
+        #expect(chained.contains("notify = [\"/r/relay\", \"hook\", \"codex\", \"--then\", \"/opt/cu\", \"notify\"]"))
+        #expect(chained.contains("# notify before Relay"))
+        #expect(try AgentHooks.mergeCodexConfig(chained, relayPath: "/r/relay") == nil, "second install changes nothing")
+        #expect(throws: WorkflowError.self) { try AgentHooks.mergeCodexConfig("notify = \"oops\"\n", relayPath: "/r") }
     }
 
     @Test func parserForStatusAndHooks() throws {
@@ -269,7 +275,9 @@ import Testing
                 == .request(ControlRequest(command: .status, session: "s", text: "needs review", state: "waiting"), json: false))
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["status", "waiting"]) }
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["status", "sleepy"], environment: ["RELAY_SESSION_ID": "s"]) }
-        #expect(try CommandLineParser.parse(["hook", "codex", "{}"]) == .hook(source: "codex", payload: "{}"))
+        #expect(try CommandLineParser.parse(["hook", "codex", "{}"]) == .hook(source: "codex", payload: "{}", then: []))
+        #expect(try CommandLineParser.parse(["hook", "codex", "--then", "/opt/cu", "notify", "{\"type\":1}"])
+                == .hook(source: "codex", payload: "{\"type\":1}", then: ["/opt/cu", "notify"]))
         #expect(try CommandLineParser.parse(["hooks", "install", "claude", "--write"]) == .hooksInstall(agent: "claude", write: true))
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["hooks", "install", "vim"]) }
     }
@@ -647,7 +655,8 @@ import Testing
     }
 
     @Test func viewerAndPassword() {
-        #expect(spec.viewerURL.absoluteString == "http://127.0.0.1:51234/vnc.html?autoconnect=1&resize=scale&password=pw123")
+        #expect(spec.viewerURL.absoluteString.hasPrefix("http://127.0.0.1:51234/vnc.html?autoconnect=1&resize=scale&quality=9"))
+        #expect(spec.viewerURL.absoluteString.hasSuffix("&password=pw123"))
         let p = SandboxSpec.randomPassword()
         #expect(p.count == 24 && p.allSatisfy { $0.isLetter || $0.isNumber })
         #expect(SandboxSpec.randomPassword() != p)
@@ -674,5 +683,32 @@ import Testing
         #expect(try parse("sandbox", "rm", "x", "--keep-home") == .sandbox(.remove(name: "x", keepHome: true)))
         #expect(try parse("sandbox") == .sandbox(.list))
         #expect(try parse("sb", "build") == .sandbox(.build))
+    }
+}
+
+@Suite struct AgentToAgentTests {
+    @Test func fullRepliesAreKept() {
+        let long = String(repeating: "line\n", count: 70) + "end"
+        let json = try! JSONSerialization.data(withJSONObject: ["hook_event_name": "Stop", "last_assistant_message": long])
+        let r = AgentHooks.claude(json)
+        #expect(r?.fullMessage == long, "the whole message, not the first line")
+        #expect(r?.reason == "line")
+        let codex = AgentHooks.codex(try! JSONSerialization.data(withJSONObject: ["type": "agent-turn-complete", "last-assistant-message": long]))
+        #expect(codex?.fullMessage == long)
+        let huge = String(repeating: "x", count: 100_000)
+        let capped = AgentHooks.claude(try! JSONSerialization.data(withJSONObject: ["hook_event_name": "Stop", "last_assistant_message": huge]))
+        #expect(capped?.fullMessage?.count == AgentHooks.maximumReply)
+    }
+
+    @Test func keyAskReplyAndSendParse() throws {
+        #expect(try CommandLineParser.parse(["key", "2", "ESC"]) == .request(ControlRequest(command: .key, session: "2", text: "esc"), json: false))
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["key", "2", "hyper"]) }
+        #expect(TerminalKey.bytes["ctrl-c"] == "\u{03}" && TerminalKey.bytes["enter"] == "\r")
+        #expect(try CommandLineParser.parse(["ask", "3", "summarise", "the", "diff", "--timeout", "90"])
+                == .ask(session: "3", prompt: "summarise the diff", timeout: 90))
+        #expect(try CommandLineParser.parse(["reply", "3"]) == .request(ControlRequest(command: .reply, session: "3"), json: false))
+        guard case .request(let r, _) = try CommandLineParser.parse(["send", "--no-enter", "2", "draft"]) else { Issue.record(); return }
+        #expect(r.noEnter == true && r.text == "draft")
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["send", "2", ""]) }
     }
 }

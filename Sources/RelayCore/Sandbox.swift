@@ -64,7 +64,8 @@ public struct SandboxSpec: Equatable, Sendable {
 
     /// The desktop viewer (noVNC) for watching or taking over the browser.
     public var viewerURL: URL {
-        URL(string: "http://127.0.0.1:\(viewerPort)/vnc.html?autoconnect=1&resize=scale&password=\(password)")!
+        // Best image quality, light compression: the stream never leaves the Mac.
+        URL(string: "http://127.0.0.1:\(viewerPort)/vnc.html?autoconnect=1&resize=scale&quality=9&compression=2&show_dot=true&password=\(password)")!
     }
 
     /// A sandbox name: lower-case letters, digits and dashes.

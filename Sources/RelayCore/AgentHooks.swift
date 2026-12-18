@@ -20,7 +20,12 @@ public enum AgentHooks {
         /// The agent's own conversation id (Claude Code's `session_id`),
         /// used to resume the same conversation after Relay restarts.
         public var conversation: String? = nil
+        /// The agent's whole last message for the turn (capped at 64 KB),
+        /// kept so `relay reply` / `relay ask` can return it in full.
+        public var fullMessage: String? = nil
     }
+
+    public static let maximumReply = 64 * 1024
 
     /// A conversation id safe to put in a command line: letters, digits,
     /// dashes and underscores, 8–100 characters.
@@ -59,6 +64,7 @@ public enum AgentHooks {
             let last = (object["last_assistant_message"] as? String)?
                 .split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) }
             report = Report(state: "done", reason: last ?? "Turn finished", agent: "claude")
+            report?.fullMessage = (object["last_assistant_message"] as? String).map { String($0.prefix(maximumReply)) }
         default:
             report = nil
         }
@@ -73,7 +79,9 @@ public enum AgentHooks {
         case "agent-turn-complete":
             let last = (object["last-assistant-message"] as? String)?
                 .split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) }
-            return Report(state: "done", reason: last ?? "Turn finished", agent: "codex")
+            var report = Report(state: "done", reason: last ?? "Turn finished", agent: "codex")
+            report.fullMessage = (object["last-assistant-message"] as? String).map { String($0.prefix(maximumReply)) }
+            return report
         default:
             return nil
         }
@@ -123,21 +131,56 @@ public enum AgentHooks {
         return settings
     }
 
-    /// Adds a top-level `notify` line to a Codex `config.toml`. Returns nil
-    /// when Relay's line is already there; throws when another `notify`
-    /// is set (Relay will not replace the user's own).
+    /// Adds Relay to a Codex `config.toml`. Codex runs only one `notify`
+    /// program, so when one is already set (e.g. Codex Computer Use) Relay
+    /// chains it: `relay hook codex --then <their program…>` reports to Relay,
+    /// then runs theirs with the same event. Their line is kept as a comment.
+    /// Returns nil when Relay is already installed.
     public static func mergeCodexConfig(_ toml: String, relayPath: String) throws -> String? {
-        let line = "notify = [\"\(relayPath)\", \"hook\", \"codex\"]"
+        var lines = toml.components(separatedBy: "\n")
         var inTable = false
-        for raw in toml.split(separator: "\n", omittingEmptySubsequences: false) {
+        for (i, raw) in lines.enumerated() {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("[") { inTable = true }
-            if !inTable, trimmed.hasPrefix("notify") {
-                if trimmed == line { return nil }
-                throw WorkflowError("~/.codex/config.toml already sets notify; add Relay by hand: \(line)")
-            }
+            guard !inTable, trimmed.hasPrefix("notify"), let eq = trimmed.firstIndex(of: "=") else { continue }
+            let existing = try parseTOMLStringArray(String(trimmed[trimmed.index(after: eq)...]))
+            // Already Relay (this path, or any relay binary): nothing to do.
+            if existing.count >= 3, existing[1] == "hook", existing[2] == "codex",
+               existing[0] == relayPath || URL(fileURLWithPath: existing[0]).lastPathComponent == "relay" { return nil }
+            let chained = [relayPath, "hook", "codex", "--then"] + existing
+            lines[i] = "# notify before Relay (now chained after it): " + trimmed + "\n" + "notify = " + tomlArray(chained)
+            return lines.joined(separator: "\n")
         }
         // Top-level keys must come before the first [table].
-        return "# Relay: exact agent status in the sidebar\n\(line)\n\n" + toml
+        return "# Relay: exact agent status in the sidebar\nnotify = \(tomlArray([relayPath, "hook", "codex"]))\n\n" + toml
+    }
+
+    static func tomlArray(_ items: [String]) -> String {
+        "[" + items.map { "\"" + $0.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+            .joined(separator: ", ") + "]"
+    }
+
+    /// Parses a one-line TOML array of strings: ["a", 'b', "c\"d"].
+    static func parseTOMLStringArray(_ text: String) throws -> [String] {
+        var chars = Array(text.trimmingCharacters(in: .whitespaces))[...]
+        guard chars.first == "[" else { throw WorkflowError("notify is not a list of strings; add Relay by hand") }
+        chars.removeFirst()
+        var items: [String] = []
+        while let c = chars.first {
+            if c == "]" { return items }
+            if c == "," || c == " " || c == "\t" { chars.removeFirst(); continue }
+            guard c == "\"" || c == "'" else { throw WorkflowError("notify is not a list of strings; add Relay by hand") }
+            chars.removeFirst()
+            var item = ""
+            var closed = false
+            while let d = chars.popFirst() {
+                if d == c { closed = true; break }
+                if c == "\"", d == "\\", let e = chars.popFirst() { item.append(e == "n" ? "\n" : e == "t" ? "\t" : e); continue }
+                item.append(d)
+            }
+            guard closed else { throw WorkflowError("notify has an unterminated string") }
+            items.append(item)
+        }
+        throw WorkflowError("notify has no closing ]")
     }
 }
