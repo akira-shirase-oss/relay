@@ -31,7 +31,12 @@ enum DebugSnapshots {
             (2.0, { save(window, out, "1-shell") }),
             (0.1, {
                 let folder = store.createFolder(name: "web app", directory: repo)
-                store.newSession(command: "PATH=\(fake.path):$PATH codex", folder: .folder(folder.id))
+                let codex = store.newSession(command: "PATH=\(fake.path):$PATH codex", folder: .folder(folder.id))
+                // Codex opens two sessions of its own: they nest under it.
+                _ = store.handle(ControlRequest(command: .new, title: "unit tests", text: "echo running tests",
+                                                focus: false, parent: codex.shortID, workingDirectory: repo))
+                _ = store.handle(ControlRequest(command: .new, title: "dev server", text: "echo serving",
+                                                focus: false, parent: codex.shortID, workingDirectory: repo))
                 // As an agent would: `relay new --folder agents -t "dev server" -- …`
                 _ = store.handle(ControlRequest(command: .new, directory: repo, title: "dev server",
                                                 text: "echo serving on :3000", focus: false, folder: "agents"))
@@ -49,6 +54,9 @@ enum DebugSnapshots {
             (0.1, { window.openFullScreen(store.sessions[0].id) }),
             (1.0, { save(window, out, "8-restored") }),
             (0.1, { window.toggleOverview() }),
+            (0.1, { window.setCompactSidebar(true) }),
+            (1.5, { save(window, out, "9-compact") }),
+            (0.1, { window.setCompactSidebar(false) }),
             (0.1, { window.showPalette() }),
             (1.0, { savePalette(out, "5-launcher") }),
             (0.5, { NSApp.terminate(nil) }),

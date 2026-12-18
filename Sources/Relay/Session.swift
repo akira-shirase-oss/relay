@@ -62,6 +62,10 @@ final class Session: Identifiable {
     var launchCommand: String?
     /// Opened in the background and not looked at yet.
     var isUnseen = false
+    /// The session that opened this one with `relay new` (shown nested under it).
+    var parentID: Session.ID?
+    /// Hides the sessions this one opened.
+    var childrenCollapsed = false
     /// The sidebar folder holding this session, if any.
     var folderID: Folder.ID?
     /// A pane shown alone, hiding the rest of the split (⇧⌘↩).
@@ -159,6 +163,12 @@ final class SessionStore {
     /// Where a new session goes in the sidebar.
     enum FolderChoice: Equatable { case sameAsSelected, none, folder(Folder.ID) }
     private(set) var selectedID: Session.ID?
+    /// Nesting depth of each session in the sidebar.
+    private(set) var depths: [Session.ID: Int] = [:]
+    /// View ▸ Compact Sidebar: an icon-only rail.
+    var compactSidebar: Bool = AppDefaults.shared.bool(forKey: "compactSidebar") {
+        didSet { AppDefaults.shared.set(compactSidebar, forKey: "compactSidebar") }
+    }
     var fontSize: CGFloat = {
         let saved = AppDefaults.shared.double(forKey: "fontSize")
         return saved > 0 ? saved : Theme.defaultFontSize
@@ -229,15 +239,41 @@ final class SessionStore {
         return session
     }
 
-    /// Stable-sorts sessions into sidebar order.
-    private func reorder() {
+    /// Stable-sorts sessions into sidebar order: by folder, then each
+    /// session followed by the sessions it opened (in the same folder).
+    func reorder() {
         let position = Dictionary(uniqueKeysWithValues: folders.enumerated().map { ($1.id, $0) })
-        let ordered = sessions.enumerated().sorted { a, b in
+        let byFolder = sessions.enumerated().sorted { a, b in
             let pa = a.element.folderID.flatMap { position[$0] } ?? folders.count
             let pb = b.element.folderID.flatMap { position[$0] } ?? folders.count
             return pa != pb ? pa < pb : a.offset < b.offset
         }.map(\.element)
+        let lookup = Dictionary(uniqueKeysWithValues: byFolder.map { ($0.id, $0) })
+        let tree = TreeOrder.order(byFolder.map(\.id)) { id in
+            // Nest only within the same folder.
+            guard let s = lookup[id], let p = s.parentID, lookup[p]?.folderID == s.folderID else { return nil }
+            return p
+        }
+        let ordered = tree.compactMap { lookup[$0.id] }
+        let newDepths = Dictionary(uniqueKeysWithValues: tree.map { ($0.id, $0.depth) })
+        if newDepths != depths { depths = newDepths }
         if ordered.map(\.id) != sessions.map(\.id) { sessions = ordered }
+    }
+
+    func depth(of session: Session) -> Int { depths[session.id] ?? 0 }
+
+    func children(of session: Session) -> [Session] { sessions.filter { $0.parentID == session.id } }
+
+    /// Hidden because an ancestor's children are collapsed.
+    func isHidden(_ session: Session) -> Bool {
+        var current = session.parentID
+        var guardCount = 0
+        while let id = current, guardCount < 50, let parent = sessions.first(where: { $0.id == id }) {
+            if parent.childrenCollapsed { return true }
+            current = parent.parentID
+            guardCount += 1
+        }
+        return false
     }
 
     // MARK: Folders
@@ -312,6 +348,7 @@ final class SessionStore {
         for pane in session.panes { pane.terminate() }
         guard let i = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: i)
+        reorder() // the sessions it opened move up a level
         if selectedID == session.id {
             select(sessions.isEmpty ? nil : sessions[min(i, sessions.count - 1)].id)
         }
@@ -599,6 +636,12 @@ extension SessionStore {
             }
             let session = newSession(in: start, command: request.text, title: title,
                                      openedBy: opener, select: request.focus == true, folder: folderChoice)
+            // Nest it under the session that asked, when they share a folder.
+            if let parent, parent.folderID == session.folderID {
+                session.parentID = parent.id
+                parent.childrenCollapsed = false
+                reorder()
+            }
             if request.focus != true, let text = request.text {
                 Notifier.shared.postQuietly(title: "\(opener) opened “\(title ?? text)”", sessionID: session.id)
             }

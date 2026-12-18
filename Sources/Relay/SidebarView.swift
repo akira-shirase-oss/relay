@@ -25,6 +25,14 @@ struct SidebarView: View {
     }
 
     var body: some View {
+        if store.compactSidebar {
+            CompactRail(store: store, onOpenFullScreen: onOpenFullScreen, onNewSession: onNewSession)
+        } else {
+            fullList
+        }
+    }
+
+    private var fullList: some View {
         List(selection: selection) {
             ForEach(store.folders) { folder in
                 Section(isExpanded: expanded(folder)) {
@@ -36,13 +44,13 @@ struct SidebarView: View {
                         .buttonStyle(.plain)
                         .padding(.leading, 23)
                     }
-                    ForEach(members) { row($0) }
+                    ForEach(members.filter { !store.isHidden($0) }) { row($0) }
                 } header: {
                     folderHeader(folder)
                 }
             }
             Section {
-                ForEach(store.sessions.filter { $0.folderID == nil }) { row($0) }
+                ForEach(store.sessions.filter { $0.folderID == nil && !store.isHidden($0) }) { row($0) }
             } header: {
                 HStack {
                     Text(store.folders.isEmpty ? "Sessions" : "Other sessions")
@@ -143,19 +151,36 @@ struct SidebarView: View {
 
     private func row(_ session: Session) -> some View {
         let index = store.sessions.firstIndex { $0.id == session.id } ?? 99
-        return HStack(spacing: 9) {
-            Image(systemName: session.activity.symbol)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(session.activity.tint)
-                .frame(width: 14)
+        let depth = store.depth(of: session)
+        let kids = store.children(of: session)
+        return HStack(spacing: 8) {
+            if depth > 0 {
+                // A small elbow shows who opened this session.
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(.tertiary)
+                    .padding(.leading, CGFloat(depth - 1) * 14)
+            }
+            AgentAvatar(session: session, size: depth > 0 ? 20 : 24)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
                     Text(session.title).lineLimit(1)
-                    if session.openedBy != nil {
-                        Image(systemName: "arrow.turn.down.right")
-                            .font(.system(size: 9))
+                    if !kids.isEmpty {
+                        Button {
+                            session.childrenCollapsed.toggle()
+                        } label: {
+                            HStack(spacing: 2) {
+                                Image(systemName: session.childrenCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 8, weight: .bold))
+                                Text("\(kids.count)").font(.system(size: 10, weight: .semibold))
+                            }
                             .foregroundStyle(.secondary)
-                            .help("Opened by \(session.openedBy ?? "") with the relay command")
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.white.opacity(0.08)))
+                        }
+                        .buttonStyle(.plain)
+                        .help(session.childrenCollapsed ? "Show the \(kids.count) session(s) it opened"
+                                                        : "Hide the \(kids.count) session(s) it opened")
                     }
                     if let sandbox = session.sandboxName {
                         Image(systemName: "shippingbox")
@@ -176,7 +201,8 @@ struct SidebarView: View {
                             .help("Running in its own git worktree")
                     }
                 }
-                Text(session.subtitle)
+                // Nested rows already show who opened them: show the command.
+                Text(depth > 0 ? (session.launchCommand ?? session.subtitle) : session.subtitle)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -472,5 +498,58 @@ enum SandboxActions {
 
     static func run(_ arguments: [String]) {
         Task.detached { _ = try? Docker.run(arguments) }
+    }
+}
+
+/// View ▸ Compact Sidebar: one avatar per session, grouped by folder, with
+/// status badges; hover for the name, click to switch, double-click to fill
+/// the screen.
+private struct CompactRail: View {
+    @Bindable var store: SessionStore
+    var onOpenFullScreen: (Session.ID) -> Void
+    var onNewSession: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 10) {
+                ForEach(groups, id: \.0) { _, sessions in
+                    VStack(spacing: 8) {
+                        ForEach(sessions) { session in
+                            let selected = session.id == store.selectedID
+                            AgentAvatar(session: session, size: store.depth(of: session) > 0 ? 26 : 30)
+                                .padding(5)
+                                .background(RoundedRectangle(cornerRadius: 9)
+                                    .fill(selected ? Color.white.opacity(0.12) : .clear))
+                                .overlay(RoundedRectangle(cornerRadius: 9)
+                                    .stroke(selected ? Color.white.opacity(0.25) : .clear, lineWidth: 1))
+                                .overlay(alignment: .topTrailing) {
+                                    if store.unreadCount(session) > 0 {
+                                        Circle().fill(Color(red: 0.93, green: 0.73, blue: 0.30)).frame(width: 7, height: 7)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) { onOpenFullScreen(session.id) }
+                                .onTapGesture { store.select(session.id) }
+                                .help("\(session.title): \(session.activity.label)")
+                        }
+                    }
+                    Divider().frame(width: 28)
+                }
+                Button(action: onNewSession) { Image(systemName: "plus") }
+                    .buttonStyle(.borderless)
+                    .help("New session (⌘T)")
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Folders in sidebar order, then sessions outside folders.
+    private var groups: [(String, [Session])] {
+        var result: [(String, [Session])] = store.folders.map { f in
+            (f.id.uuidString, store.sessions.filter { $0.folderID == f.id && !store.isHidden($0) })
+        }
+        result.append(("other", store.sessions.filter { $0.folderID == nil && !store.isHidden($0) }))
+        return result.filter { !$0.1.isEmpty }
     }
 }

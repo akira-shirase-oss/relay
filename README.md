@@ -35,6 +35,10 @@ sidebar.
   Claude Code”), started again in one step from ⌘K or `relay workflow run`.
   Each run gets its own folder.
 
+- **Who runs whom.** Each session has an avatar for its agent with a status
+  badge (✓ done, ring working, ! needs you, × failed); sessions an agent
+  opened with `relay new` sit nested under it and collapse with its ▾ count.
+  View ▸ Compact Sidebar (⌥⌘S) shows just the avatars.
 - **Agents as a team.** Every folder has a shared board. Agents post notes
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's

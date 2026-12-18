@@ -10,6 +10,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     private let content: ContentViewController
     private let split = NSSplitViewController()
     private var inspectorItem: NSSplitViewItem!
+    private var sidebarItem: NSSplitViewItem!
     private var responderObservation: NSKeyValueObservation?
     private lazy var palette = CommandPalette { [weak self] query in self?.paletteItems(query) ?? [] }
 
@@ -42,6 +43,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             onRunWorkflow: { [weak self] entry, dir in self?.runWorkflow(entry, from: dir) },
             onExportTranscript: { [weak self] in self?.exportTranscript() }))
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        self.sidebarItem = sidebarItem
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 360
         sidebarItem.canCollapse = true
@@ -139,6 +141,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         inspectorItem.animator().isCollapsed.toggle()
         AppDefaults.shared.set(!inspectorItem.isCollapsed, forKey: "inspectorOpen")
         refreshChanges()
+    }
+
+    /// Switches between the full sidebar and the icon-only rail.
+    func setCompactSidebar(_ compact: Bool) {
+        store.compactSidebar = compact
+        sidebarItem.minimumThickness = compact ? 58 : 200
+        sidebarItem.maximumThickness = compact ? 58 : 360
+        split.splitView.setPosition(compact ? 58 : 250, ofDividerAt: 0)
     }
 
     func toggleSidebar() {

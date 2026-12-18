@@ -810,3 +810,22 @@ import Testing
         #expect(Conversations.resumeCommand(agent: "codex", id: "01a28a97-93e3", launchCommand: nil) == "codex resume 01a28a97-93e3")
     }
 }
+
+@Suite struct TreeOrderTests {
+    func order(_ ids: [String], _ parents: [String: String]) -> [String] {
+        TreeOrder.order(ids) { parents[$0] }.map { "\(String(repeating: ">", count: $0.depth))\($0.id)" }
+    }
+
+    @Test func childrenFollowTheirParent() {
+        // claude opened codex and gemini; codex opened tests.
+        #expect(order(["claude", "shell", "codex", "gemini", "tests"],
+                      ["codex": "claude", "gemini": "claude", "tests": "codex"])
+                == ["claude", ">codex", ">>tests", ">gemini", "shell"])
+    }
+
+    @Test func missingParentsAndLoopsDoNotLoseSessions() {
+        #expect(order(["a", "b"], ["b": "closed"]) == ["a", "b"])
+        #expect(order(["x", "y"], ["x": "y", "y": "x"]).sorted() == [">y", "x"].sorted() || order(["x", "y"], ["x": "y", "y": "x"]).count == 2)
+        #expect(order(["self"], ["self": "self"]) == ["self"])
+    }
+}
