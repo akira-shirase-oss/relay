@@ -75,8 +75,10 @@ public enum ShellIntegration {
     # Settings > Agent Permissions: agents started here get the flags for the
     # current mode (asked from Relay each time, so changes apply at once).
     if [[ -n "$RELAY_CLI" && -x "$RELAY_CLI" ]]; then
-      claude() { command claude $("$RELAY_CLI" flags claude 2>/dev/null) "$@"; }
-      codex() { command codex $("$RELAY_CLI" flags codex 2>/dev/null) "$@"; }
+      # One flag per line (the Relay primer has spaces); empty lines dropped.
+      claude() { local -a f; f=(${(f)"$("$RELAY_CLI" flags --lines claude 2>/dev/null)"}); command claude "${f[@]}" "$@"; }
+      codex() { local -a f; f=(${(f)"$("$RELAY_CLI" flags --lines codex 2>/dev/null)"}); command codex "${f[@]}" "$@"; }
+      grok() { local -a f; f=(${(f)"$("$RELAY_CLI" flags --lines grok 2>/dev/null)"}); command grok "${f[@]}" "$@"; }
     fi
 
     # Run first so $? is still the command's exit status.

@@ -364,8 +364,12 @@ public enum CommandLineParser {
             return .request(ControlRequest(command: .review), json: false)
 
         case "flags":
-            guard let agent = args.popFirst() else { throw CLIUsageError(message: "relay flags AGENT") }
-            return .request(ControlRequest(command: .flags, text: agent), json: false)
+            // --lines: one flag per line, with the Relay primer (newer shells).
+            let lines = args.first == "--lines"
+            if lines { args.removeFirst() }
+            guard let agent = args.popFirst() else { throw CLIUsageError(message: "relay flags [--lines] AGENT") }
+            return .request(ControlRequest(command: .flags, session: lines ? here : nil, text: agent,
+                                           workingDirectory: currentDirectory, state: lines ? "lines" : nil), json: false)
 
         case "hook":
             guard let source = args.popFirst() else { throw CLIUsageError(message: "relay hook: claude or codex") }

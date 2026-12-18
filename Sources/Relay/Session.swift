@@ -801,7 +801,17 @@ extension SessionStore {
 
         case .flags:
             // Sandboxes start agents with their own flags; this is the Mac.
-            return ControlResponse(text: permissionMode.flags(for: request.text ?? "").joined(separator: " "))
+            let agent = request.text ?? ""
+            var flags = permissionMode.flags(for: agent)
+            guard request.state == "lines" else { return ControlResponse(text: flags.joined(separator: " ")) }
+            if relayPrimerEnabled, let sender = session(matching: request.session), let text = primer(for: sender),
+               let file = Self.primerFile(sender.shortID) {
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if (try? Data(text.utf8).write(to: file, options: .atomic)) != nil {
+                    flags += RelayPrimer.flags(for: agent, file: file, text: text)
+                }
+            }
+            return ControlResponse(text: flags.joined(separator: "\n"))
 
         case .permission:
             guard let session = session(matching: request.session), let pane = session.focusedPane,
@@ -1322,5 +1332,34 @@ extension SessionStore {
             lines.append(line)
         }
         return lines.isEmpty ? "No agent usage recorded yet (Claude Code and Codex sessions in Relay)." : lines.joined(separator: "\n")
+    }
+}
+
+
+// MARK: - Relay primer: agents know Relay from their first turn
+
+extension SessionStore {
+    /// Settings ▸ Agents: tell agents about Relay when they start (on by default).
+    var relayPrimerEnabled: Bool {
+        AppDefaults.shared.object(forKey: "relayPrimer") as? Bool ?? true
+    }
+
+    static func primerFile(_ id: String) -> URL? {
+        let env = ProcessInfo.processInfo.environment
+        let base = env["RELAY_STATE_DIR"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Relay")
+        return base.appendingPathComponent("primers/\(id).md")
+    }
+
+    func primer(for session: Session) -> String? {
+        let key = boardKey(for: session)
+        let peers = sessions.filter { boardKey(for: $0) == key }.map { s -> RelayPrimer.Peer in
+            let i = info(s)
+            return RelayPrimer.Peer(number: i.number, name: s.title, agent: i.agent, state: s.activity.stateName)
+        }
+        let me = info(session)
+        let folder = folderName(forKey: key)
+        return RelayPrimer.text(number: me.number, name: session.title,
+                                folder: key == "unfiled" ? nil : folder, peers: peers)
     }
 }

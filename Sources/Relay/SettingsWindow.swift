@@ -25,6 +25,7 @@ final class SettingsWindow {
 private struct SettingsView: View {
     @Bindable var store: SessionStore
     @State private var updater = Updater.shared
+    @State private var primer = AppDefaults.shared.object(forKey: "relayPrimer") as? Bool ?? true
 
     var body: some View {
         Form {
@@ -41,6 +42,13 @@ private struct SettingsView: View {
                     .font(.system(size: 11)).foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             } header: { Text("Agent Permissions") }
+
+            Section {
+                Toggle("Teach agents Relay when they start", isOn: $primer)
+                    .onChange(of: primer) { _, v in AppDefaults.shared.set(v, forKey: "relayPrimer") }
+                Text("Claude Code and Codex started in a Relay session are told, in a short note, which session and folder they are in, who else is working there, and to use relay new / ask / msg / claim / remember instead of background processes. You never have to explain Relay to them.")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            } header: { Text("Agents") }
 
             NotificationSection()
 

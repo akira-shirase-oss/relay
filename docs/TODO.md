@@ -54,6 +54,12 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       the permission and sends a test; bundle.sh signs with an Apple
       Development / Developer ID certificate when the Mac has one.
 
+- [x] 0.7.0 Relay primer: claude, codex and grok started in a Relay session
+      are told which session/folder they are in, who else is working there, and
+      to use relay new/ask/msg/claim/remember (claude: --append-system-prompt-file,
+      codex: -c developer_instructions, grok: --rules). Settings ▸ Agents.
+      OpenCode v2 runs in a background service: not yet.
+
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
   your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are

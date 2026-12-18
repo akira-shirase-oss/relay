@@ -32,6 +32,7 @@ public enum AgentCatalog {
         Agent(command: "goose", name: "Goose", badge: "Go"),
         Agent(command: "copilot", name: "Copilot CLI", badge: "Co"),
         Agent(command: "qwen", name: "Qwen Code", badge: "Q"),
+        Agent(command: "grok", name: "Grok", badge: "Gk"),
     ]
 
     private static let byCommand: [String: Agent] =

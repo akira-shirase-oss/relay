@@ -1184,3 +1184,26 @@ import Testing
         #expect(!QuietHours(start: 5, end: 5).contains(at(5), calendar: c))
     }
 }
+
+@Suite struct PrimerTests {
+    @Test func tellsTheAgentWhereItIsAndWhoElseWorks() {
+        let t = RelayPrimer.text(number: 3, name: "api \"work\"", folder: "shop", peers: [
+            .init(number: 3, name: "api", agent: "claude", state: "working"),
+            .init(number: 5, name: "tests", agent: "codex", state: "waiting"),
+        ])
+        #expect(t.contains("session #3 \"api work\" in the folder \"shop\""))
+        #expect(t.contains("- #5 tests (codex): waiting") && !t.contains("- #3"))
+        #expect(t.contains("relay new -t") && t.contains("relay ask N") && t.contains("relay claim"))
+        #expect(t.count < 3_000)
+    }
+
+    @Test func flagsPerAgent() {
+        let file = URL(fileURLWithPath: "/tmp/relay primer/3.md")
+        #expect(RelayPrimer.flags(for: "claude", file: file, text: "x") == ["--append-system-prompt-file", "/tmp/relay primer/3.md"])
+        let codex = RelayPrimer.flags(for: "codex", file: file, text: "a \"b\"\nc/d")
+        #expect(codex == ["-c", #"developer_instructions="a \"b\"\nc/d""#])
+        let grok = RelayPrimer.flags(for: "grok", file: file, text: "x")
+        #expect(grok.first == "--rules" && grok.count == 2 && grok[1].contains(file.path) && !grok[1].contains("\n"))
+        #expect(RelayPrimer.flags(for: "aider", file: file, text: "x").isEmpty)
+    }
+}

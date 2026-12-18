@@ -96,6 +96,15 @@ sidebar.
 Every decision is listed in the inspector's **Approvals** tab. There is
 deliberately no command to change the mode: only you can, in Settings.
 
+
+## Agents know Relay from their first message
+
+Start `claude`, `codex` or `grok` in a Relay session and Relay hands it a short
+primer: which session and folder it is in, who else is working there, and to
+use `relay new` for servers and other agents, `relay ask`/`msg` to talk to
+them, `relay claim` before shared edits and `relay remember` for lasting
+decisions. Nothing to configure; turn it off in Settings ▸ Agents.
+
 ## Updates
 
 Relay checks GitHub for a newer release at launch and every 6 hours (Relay ▸
