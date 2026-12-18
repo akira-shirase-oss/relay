@@ -627,6 +627,7 @@ extension SessionStore {
                            folder: session.folderID.flatMap { id in folders.first { $0.id == id }?.name })
         var withRenderer = result
         withRenderer.replyCount = session.focusedPane?.replyCount
+        withRenderer.lastFinishedAt = session.focusedPane?.blocks.last(where: { !$0.isRunning })?.endedAt
         withRenderer.renderer = session.focusedPane.map { $0.terminal.isUsingMetalRenderer ? "metal" : "coretext" }
         return withRenderer
     }

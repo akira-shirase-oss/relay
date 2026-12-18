@@ -53,6 +53,7 @@ import Testing
 
     @Test func waitParsesTimeout() throws {
         #expect(try parse("wait", "4", "--timeout", "30") == .wait(session: "4", timeout: 30, json: false))
+        #expect(try parse("wait", "4", "--start-timeout", "2") == .wait(session: "4", timeout: nil, json: false, startTimeout: 2))
         #expect(throws: CLIUsageError.self) { try parse("wait") }
     }
 
@@ -1059,5 +1060,52 @@ import Testing
         try config.save(root: dir)
         #expect(ChecksConfig.load(root: dir) == config)
         #expect(config.checks[0].effectiveTimeout == 3600)
+    }
+}
+
+@Suite struct ProjectMemoryTests {
+    let t0 = Date(timeIntervalSinceReferenceDate: 1_000)
+
+    @Test func addDedupesAndAgentsForgetOnlyTheirOwn() throws {
+        var m = ProjectMemory()
+        let u = m.add("Never edit generated/ by hand", kind: .warning, pinned: true, author: "You", authorSession: nil, at: t0)
+        let user = try #require(u)
+        let a = m.add("API is versioned under /v2", kind: .decision, pinned: false, author: "Codex #2", authorSession: "c", at: t0 + 1)
+        let agent = try #require(a)
+        m.add("api is versioned under /v2", kind: .decision, pinned: false, author: "Claude #1", authorSession: "a", at: t0 + 2)
+        #expect(m.entries.count == 2, "same text is refreshed, not duplicated")
+        let r1 = m.forget(user.id, bySession: "c"); #expect(!r1, "an agent cannot delete the user's warning")
+        let r2 = m.forget(agent.id, bySession: "a"); #expect(!r2, "nor another agent's entry")
+        let r3 = m.forget(agent.id, bySession: "c"); #expect(r3)
+        let r4 = m.forget(user.id, bySession: nil); #expect(r4, "the user can")
+        let blank = m.add("   ", kind: .note, pinned: false, author: "You", authorSession: nil, at: t0)
+        #expect(blank == nil)
+    }
+
+    @Test func contextPutsPinnedFirstAndRespectsTheCap() throws {
+        var m = ProjectMemory()
+        m.add("old note", kind: .note, pinned: false, author: "You", authorSession: nil, at: t0)
+        m.add("use pnpm, not npm", kind: .convention, pinned: true, author: "You", authorSession: nil, at: t0 - 100)
+        m.add("new decision", kind: .decision, pinned: false, author: "You", authorSession: nil, at: t0 + 5)
+        let c = try #require(m.context(project: "app"))
+        let lines = c.split(separator: "\n")
+        #expect(lines[1] == "- convention, pinned: use pnpm, not npm")
+        #expect(lines[2] == "- decision: new decision")
+        for i in 0..<80 { m.add("entry \(i) " + String(repeating: "x", count: 60), kind: .note, pinned: false, author: "You", authorSession: nil, at: t0 + Double(i)) }
+        let capped = try #require(m.context(project: "app", limit: 600))
+        #expect(capped.count <= 680 && capped.contains("more: run `relay memory`"))
+        #expect(ProjectMemory().context(project: "x") == nil)
+    }
+
+    @Test func markdownAndStorage() throws {
+        var m = ProjectMemory()
+        m.add("Use UTC everywhere", kind: .convention, pinned: false, author: "You", authorSession: nil, at: t0)
+        #expect(m.markdown(project: "app").contains("## Conventions\n\n- Use UTC everywhere"))
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-mem-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = ProjectMemory.url(project: "/private/tmp/app", in: dir)
+        #expect(url == ProjectMemory.url(project: "/tmp/app", in: dir), "same project, either spelling")
+        try m.save(to: url)
+        #expect(ProjectMemory.load(from: url) == m)
     }
 }

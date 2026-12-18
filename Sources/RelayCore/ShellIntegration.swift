@@ -140,6 +140,12 @@ public enum ShellIntegration {
     }
 }
 
+/// This process's own executable, absolute and with symlinks resolved.
+/// (`CommandLine.arguments[0]` is just "relay" when run by name from PATH.)
+public var executableURL: URL {
+    (Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])).resolvingSymlinksInPath()
+}
+
 public enum RelayVersion {
     /// Used when no app bundle is around (tests, `swift run`).
     public static let fallback = "0.0.0"
@@ -149,7 +155,7 @@ public enum RelayVersion {
     public static let current: String = {
         if let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String { return v }
         // The relay command lives in Relay.app/Contents/Helpers.
-        let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+        let exe = executableURL
         let plist = exe.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Info.plist")
         if let dict = NSDictionary(contentsOf: plist), let v = dict["CFBundleShortVersionString"] as? String { return v }
         return fallback

@@ -4,7 +4,7 @@ import Foundation
 public enum CLIAction: Equatable, Sendable {
     case request(ControlRequest, json: Bool)
     /// Polls until the session is no longer busy; exits with its status.
-    case wait(session: String, timeout: TimeInterval?, json: Bool)
+    case wait(session: String, timeout: TimeInterval?, json: Bool, startTimeout: TimeInterval = 10)
     case help
     case version
     case workflowList(json: Bool)
@@ -60,9 +60,10 @@ public enum CommandLineParser {
           Send a prompt to an agent, wait for its turn to end, print its full reply.
       relay reply SESSION
           Print the agent's last full reply (needs Relay's hooks; see relay hooks).
-      relay wait SESSION [--timeout SECONDS]
+      relay wait SESSION [--timeout SECONDS] [--start-timeout SECONDS]
           Wait until the session's command or agent stops (finishes, exits, or
-          waits for input). Exits with the last command's status.
+          waits for input). Exits with the last command's status. If nothing
+          starts within --start-timeout (default 10 s), exits 3 and says so.
       relay focus SESSION
           Show a session in Relay.
       relay notify [-s SESSION] TEXT...
@@ -413,9 +414,15 @@ public enum CommandLineParser {
         case "wait":
             var session: String?
             var timeout: TimeInterval?
+            var startTimeout: TimeInterval = 10
             var json = false
             while let arg = args.popFirst() {
                 switch arg {
+                case "--start-timeout":
+                    guard let t = TimeInterval(try value(&args, for: arg)), t >= 0 else {
+                        throw CLIUsageError(message: "relay wait: --start-timeout needs seconds")
+                    }
+                    startTimeout = t
                 case "--timeout", "-t":
                     guard let t = TimeInterval(try value(&args, for: arg)), t > 0 else {
                         throw CLIUsageError(message: "relay wait: --timeout needs a positive number of seconds")
@@ -428,7 +435,7 @@ public enum CommandLineParser {
                 }
             }
             guard let session else { throw CLIUsageError(message: "relay wait: missing SESSION") }
-            return .wait(session: session, timeout: timeout, json: json)
+            return .wait(session: session, timeout: timeout, json: json, startTimeout: startTimeout)
 
         default:
             throw CLIUsageError(message: "relay: unknown command '\(verb)'. Try relay help.")

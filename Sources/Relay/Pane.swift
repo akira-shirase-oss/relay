@@ -176,10 +176,12 @@ final class Pane: Identifiable {
         return text.suffix(lines).joined(separator: "\n")
     }
 
-    /// Types `command`, then presses Return ~100 ms later. Sent together,
-    /// agents such as Codex take the burst as a paste and leave it unsent.
+    /// Pastes `command` (wrapped in bracketed-paste markers when the program
+    /// asked for them, as Codex and zsh do), then presses Return ~100 ms
+    /// later as a separate key. Typed as one burst, Codex took the Return as
+    /// part of the pasted text and left the prompt unsent.
     func send(command: String, pressReturn: Bool = true) {
-        terminal.send(txt: command)
+        terminal.pasteText(command)
         guard pressReturn else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.terminal.send(txt: "\r") }
     }

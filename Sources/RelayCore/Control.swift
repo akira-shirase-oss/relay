@@ -115,6 +115,8 @@ public struct SessionInfo: Codable, Equatable, Sendable {
     public var command: String?
     /// The sidebar folder it is in.
     public var folder: String?
+    /// When the session's last command finished (`relay wait` evidence).
+    public var lastFinishedAt: Date?
     /// How many full replies the agent has finished (from hooks); `relay ask`
     /// waits for this to go up.
     public var replyCount: Int?

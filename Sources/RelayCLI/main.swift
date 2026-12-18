@@ -151,8 +151,7 @@ case .hook(let source, let payload, let then):
 
 case .hooksInstall(let agent, let write):
     // The real binary, not a symlink, so the hook works whatever PATH the agent has.
-    let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
-    let path = me.hasPrefix("/") ? me : (FileManager.default.currentDirectoryPath + "/" + me)
+    let path = executableURL.path
     let claudeDir = environment["CLAUDE_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
         ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude")
     let claudeSettings = claudeDir.appendingPathComponent("settings.json")
@@ -321,51 +320,60 @@ case .workflowSave(let name, let keys, let scope, let description, let replace):
     }
 
 case .ask(let session, let prompt, let timeout):
-    // Remember how many replies the agent has finished, send, then wait for
-    // the count to go up (the Stop hook) and print the new reply in full.
+    // Send, then require proof the agent took the prompt: it is seen working
+    // or a new reply arrives. Never report success for a prompt left unsent.
     func find() -> SessionInfo? {
         call(ControlRequest(command: .list)).sessions?.first { $0.id == session.lowercased() || String($0.number) == session }
     }
     guard let before = find() else { fail("relay ask: no session \(session) (see relay list)") }
     _ = call(ControlRequest(command: .send, session: session, text: prompt))
     let started = Date()
+    let startLimit = min(timeout, 20)
+    var sawWorking = false
     var sawReply = false
     while Date().timeIntervalSince(started) < timeout {
         Thread.sleep(forTimeInterval: 0.5)
         guard let now = find() else { fail("relay ask: session \(session) was closed") }
         if (now.replyCount ?? 0) > (before.replyCount ?? 0) { sawReply = true; break }
-        // Without hooks there is no reply signal: stop when the agent waits again.
-        if before.replyCount == nil || before.replyCount == 0, Date().timeIntervalSince(started) > 3,
-           now.state == "waiting" || now.state == "idle", before.state != "running" {
-            break
+        if now.isBusy { sawWorking = true; continue }
+        if sawWorking { break } // worked, now waiting again (no hooks: no reply text)
+        if Date().timeIntervalSince(started) > startLimit {
+            fail("relay ask: the agent never started working on the prompt (it may be sitting unsent in session \(session)); relay read \(session) shows the screen", code: 1)
         }
     }
     if sawReply, let reply = call(ControlRequest(command: .reply, session: session)).text {
         print(reply)
+    } else if sawWorking, find().map({ !$0.isBusy }) == true {
+        FileHandle.standardError.write(Data("relay ask: the agent finished; no reply text without Relay's hooks, so the screen follows\n".utf8))
+        print(call(ControlRequest(command: .read, session: session, lines: 200)).text ?? "")
     } else {
-        let screen = call(ControlRequest(command: .read, session: session, lines: 200)).text ?? ""
-        FileHandle.standardError.write(Data("relay ask: no reply signal (install the hooks for full replies); the screen follows\n".utf8))
-        print(screen)
-        if Date().timeIntervalSince(started) >= timeout { exit(124) }
+        fail("relay ask: timed out after \(Int(timeout)) s (session \(session) is still working)", code: 124)
     }
 
-case .wait(let session, let timeout, let json):
+case .wait(let session, let timeout, let json, let startTimeout):
+    // Done when the session was seen busy and is not any more, or when a
+    // command finished just now (a fast command can end before we look).
+    // Never "done" for a session where nothing started.
     let started = Date()
-    // Give a just-typed command a moment to start before judging "idle".
-    Thread.sleep(forTimeInterval: 0.6)
+    var sawBusy = false
     while true {
         let response = call(ControlRequest(command: .list))
         guard let info = response.sessions?.first(where: { $0.id == session || String($0.number) == session }) else {
             fail("relay wait: no session \(session) (it may have been closed)")
         }
-        if !info.isBusy {
+        let finishedJustNow = info.lastFinishedAt.map { $0 > started.addingTimeInterval(-3) } ?? false
+        if info.isBusy {
+            sawBusy = true
+        } else if sawBusy || finishedJustNow || info.state == "exited" {
             if json { printJSON(info) } else { print("\(info.state)\t\(info.detail)") }
             exit(info.state == "exited" ? 0 : info.lastExitCode ?? 0)
+        } else if Date().timeIntervalSince(started) > startTimeout {
+            fail("relay wait: nothing started in session \(session) within \(Int(startTimeout)) s (it is \(info.state)); was the command or prompt sent?", code: 3)
         }
         if let timeout, Date().timeIntervalSince(started) > timeout {
             fail("relay wait: timed out after \(Int(timeout))s (session is still \(info.state))", code: 124)
         }
-        Thread.sleep(forTimeInterval: 0.5)
+        Thread.sleep(forTimeInterval: 0.4)
     }
 }
 
@@ -375,8 +383,7 @@ case .wait(let session, let timeout, let json):
 /// The Docker build context shipped in Relay.app (Contents/Resources/sandbox).
 func sandboxContext() -> String {
     if let custom = environment["RELAY_SANDBOX_CONTEXT"] { return custom }
-    let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
-    return me.deletingLastPathComponent().deletingLastPathComponent()
+    return executableURL.deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("Resources/sandbox").path
 }
 
