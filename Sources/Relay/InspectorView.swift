@@ -51,7 +51,7 @@ final class ChangesModel {
 }
 
 struct InspectorView: View {
-    enum Tab: String, CaseIterable { case blocks = "Blocks", changes = "Changes" }
+    enum Tab: String, CaseIterable { case blocks = "Blocks", team = "Team", changes = "Changes" }
 
     @Bindable var store: SessionStore
     var changes: ChangesModel
@@ -71,6 +71,7 @@ struct InspectorView: View {
             Divider()
             switch tab {
             case .blocks: blocks
+            case .team: TeamView(store: store)
             case .changes: changesList
             }
         }
@@ -347,5 +348,99 @@ private struct DiffSheet: View {
             result += note
         }
         return result
+    }
+}
+
+/// The selected session's folder board: notes and messages between agents
+/// and the user, with a field to post a note or message one session.
+private struct TeamView: View {
+    @Bindable var store: SessionStore
+    @State private var draft = ""
+    @State private var target: Session.ID?
+
+    var body: some View {
+        let session = store.selected
+        let key = store.boardKey(for: session)
+        let board = store.boards[key] ?? store.board(key)
+        let peers = store.sessions.filter { store.boardKey(for: $0) == key }
+        VStack(spacing: 0) {
+            HStack {
+                Text(store.folderName(forKey: key)).font(.system(size: 12, weight: .medium))
+                Spacer()
+                Text("\(peers.count) sessions").font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            Divider()
+            if board.entries.isEmpty {
+                VStack(spacing: 6) {
+                    Text("No shared notes yet").font(.system(size: 13, weight: .medium))
+                    Text("Agents in this folder share findings with relay share and message each other with relay msg. You can post here too.")
+                        .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                }
+                .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    List(board.entries.suffix(200)) { entry in
+                        EntryRow(entry: entry, names: names).id(entry.id)
+                    }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .onAppear { proxy.scrollTo(board.entries.last?.id, anchor: .bottom) }
+                    .onChange(of: board.entries.count) { _, _ in proxy.scrollTo(board.entries.last?.id, anchor: .bottom) }
+                }
+            }
+            Divider()
+            VStack(spacing: 6) {
+                Picker("To", selection: $target) {
+                    Text("Board (everyone)").tag(Session.ID?.none)
+                    ForEach(peers) { p in Text(store.displayName(p)).tag(Session.ID?.some(p.id)) }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                HStack(spacing: 6) {
+                    TextField(target == nil ? "Share a note…" : "Message…", text: $draft, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(1...4)
+                        .onSubmit(send)
+                    Button(action: send) { Image(systemName: "arrow.up.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(10)
+        }
+    }
+
+    private var names: [String: String] {
+        Dictionary(uniqueKeysWithValues: store.sessions.map { ($0.shortID, store.displayName($0)) })
+    }
+
+    private func send() {
+        let key = store.boardKey(for: store.selected)
+        store.userPost(draft, key: key, to: target.flatMap { id in store.sessions.first { $0.id == id } })
+        draft = ""
+    }
+}
+
+private struct EntryRow: View {
+    let entry: BoardEntry
+    let names: [String: String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                Image(systemName: entry.kind == .note ? "note.text" : "envelope")
+                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                Text(entry.from).font(.system(size: 11, weight: .semibold))
+                if entry.kind == .message {
+                    Text("→ " + entry.to.map { names[$0] ?? $0 }.joined(separator: ", "))
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text(entry.at, style: .time).font(.system(size: 10)).foregroundStyle(.tertiary)
+            }
+            Text(entry.text).font(.system(size: 12)).textSelection(.enabled)
+        }
+        .padding(.vertical, 3)
     }
 }

@@ -170,6 +170,8 @@ final class SessionStore {
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
+    /// Folder boards, by folder id ("unfiled" for sessions outside folders).
+    var boards: [String: Board] = [:]
 
     var selected: Session? { sessions.first { $0.id == selectedID } }
 
@@ -394,7 +396,7 @@ final class SessionStore {
     }
 
     func updateBadge() {
-        let count = sessions.filter(\.needsAttention).count
+        let count = sessions.filter { $0.needsAttention || unreadCount($0) > 0 }.count
         let label = count > 0 ? "\(count)" : nil
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
@@ -637,6 +639,9 @@ extension SessionStore {
             updateBadge()
             return ControlResponse(session: info(session))
 
+        case .share, .board, .message, .inbox, .peers, .context:
+            return handleTeam(request)
+
         case .folders:
             return ControlResponse(folders: folders)
 
@@ -659,6 +664,164 @@ extension SessionStore {
             pane.receiveNotification(request.text ?? "")
             updateBadge()
             return ControlResponse(session: info(session))
+        }
+    }
+}
+
+// MARK: - Team: the folder board and messages between sessions
+
+extension SessionStore {
+    static let boardsDirectory: URL? = {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["RELAY_STATE_DIR"] { return URL(fileURLWithPath: dir).appendingPathComponent("boards") }
+        if AppDefaults.isTestRun { return nil } // in memory only
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Relay/boards")
+    }()
+
+    func boardKey(for session: Session?) -> String { session?.folderID?.uuidString ?? "unfiled" }
+
+    func folderName(forKey key: String) -> String {
+        UUID(uuidString: key).flatMap { id in folders.first { $0.id == id }?.name } ?? "Other sessions"
+    }
+
+    func board(_ key: String) -> Board {
+        if let board = boards[key] { return board }
+        let loaded = Self.boardsDirectory.map { Board.load(from: Board.url(for: key, in: $0)) } ?? Board()
+        boards[key] = loaded
+        return loaded
+    }
+
+    func updateBoard(_ key: String, _ change: (inout Board) -> Void) {
+        var b = board(key)
+        change(&b)
+        boards[key] = b
+        if let dir = Self.boardsDirectory { try? b.save(to: Board.url(for: key, in: dir)) }
+    }
+
+    /// "Codex #3": the agent (or title) and the sidebar number, so a reply
+    /// can name the session.
+    func displayName(_ session: Session) -> String {
+        let number = (sessions.firstIndex { $0.id == session.id } ?? 0) + 1
+        return "\(session.activity.agent?.name ?? session.title) #\(number)"
+    }
+
+    func unreadCount(_ session: Session) -> Int {
+        (boards[boardKey(for: session)] ?? board(boardKey(for: session))).unread(for: session.shortID).count
+    }
+
+    /// The user posting from the Team tab.
+    func userPost(_ text: String, key: String, to target: Session?) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        updateBoard(target.map(boardKey) ?? key) {
+            $0.post(BoardEntry(kind: target == nil ? .note : .message, from: "You", fromSession: nil,
+                               to: target.map { [$0.shortID] } ?? [], text: clean))
+        }
+        updateBadge()
+    }
+
+    /// Resolves "codex", "2", "3fa2c1d0", "Claude Code", "dev server" or
+    /// "all" (comma-separated) among `scope`, never including the sender.
+    func resolveRecipients(_ spec: String, in scope: [Session], sender: Session?) -> [Session] {
+        var found: [Session] = []
+        for raw in spec.split(separator: ",") {
+            let key = raw.trimmingCharacters(in: .whitespaces).lowercased()
+            let matches: [Session]
+            if key == "all" || key == "everyone" {
+                matches = scope
+            } else if let s = session(matching: key), scope.contains(where: { $0.id == s.id }) {
+                matches = [s]
+            } else {
+                matches = scope.filter { s in
+                    s.activity.agent?.command == key || s.activity.agent?.name.lowercased() == key
+                        || s.title.lowercased() == key
+                        || s.panes.contains { $0.blocks.last?.agent?.command == key }
+                }
+            }
+            for m in matches where m.id != sender?.id && !found.contains(where: { $0.id == m.id }) { found.append(m) }
+        }
+        return found
+    }
+
+    func handleTeam(_ request: ControlRequest) -> ControlResponse {
+        let sender = session(matching: request.session)
+        // The user's own calls (from outside Relay) may name a folder.
+        let key: String
+        if let sender {
+            key = boardKey(for: sender)
+        } else if let name = request.folder, let folder = folder(named: name) {
+            key = folder.id.uuidString
+        } else if request.command == .message {
+            key = "unfiled"
+        } else {
+            return .failure("run this inside a Relay session, or pass --folder NAME")
+        }
+        let scope = sessions.filter { boardKey(for: $0) == key }
+        let author = sender.map(displayName) ?? "You"
+
+        switch request.command {
+        case .share:
+            guard let text = request.text, !text.isEmpty else { return .failure("nothing to share") }
+            updateBoard(key) { $0.post(BoardEntry(kind: .note, from: author, fromSession: sender?.shortID, text: text)) }
+            return ControlResponse(text: "shared")
+
+        case .board:
+            let names = Dictionary(uniqueKeysWithValues: sessions.map { ($0.shortID, displayName($0)) })
+            let text = board(key).timeline(last: request.lines ?? 30) { names[$0] ?? $0 }
+            return ControlResponse(text: text.isEmpty ? "The \(folderName(forKey: key)) board is empty. Post with relay share." : text)
+
+        case .message:
+            guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
+            // From outside Relay (the user), any session can be named.
+            let recipients = resolveRecipients(request.recipients ?? "", in: sender == nil ? sessions : scope, sender: sender)
+            guard !recipients.isEmpty else {
+                let names = scope.filter { $0.id != sender?.id }.map(displayName).joined(separator: ", ")
+                return .failure("no recipient matches \"\(request.recipients ?? "")\" in this folder" + (names.isEmpty ? "" : " (try: \(names))"))
+            }
+            // Recipients may sit in other folders when the user sends from outside.
+            var delivered: [String] = []
+            for target in recipients {
+                updateBoard(boardKey(for: target)) {
+                    $0.post(BoardEntry(kind: .message, from: author, fromSession: sender?.shortID,
+                                       to: [target.shortID], text: text))
+                }
+                if request.deliver == true, case .agentWaiting = target.activity, let pane = target.focusedPane {
+                    pane.send(command: "[Relay message from \(author)] " + text.replacingOccurrences(of: "\n", with: " "))
+                    delivered.append(displayName(target))
+                }
+            }
+            updateBadge()
+            let list = recipients.map(displayName).joined(separator: ", ")
+            return ControlResponse(text: "sent to \(list)" + (delivered.isEmpty ? "" : "; typed into \(delivered.joined(separator: ", "))"))
+
+        case .inbox:
+            guard let sender else { return .failure("run this inside a Relay session") }
+            let unread = board(key).unread(for: sender.shortID)
+            if request.peek != true { updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: sender.shortID) } }
+            updateBadge()
+            if unread.isEmpty { return ControlResponse(text: "No new messages.") }
+            return ControlResponse(text: unread.map { "\($0.from): \($0.text)" }.joined(separator: "\n"))
+
+        case .peers:
+            let lines = scope.map { s in
+                let me = s.id == sender?.id ? " (you)" : ""
+                return "\(displayName(s))\(me)\t\(s.activity.stateName)\t\(s.subtitle)"
+            }
+            return ControlResponse(sessions: scope.map(info), text: "\(folderName(forKey: key)):\n" + lines.joined(separator: "\n"))
+
+        case .context:
+            guard let sender, let pane = sender.focusedPane else { return ControlResponse() }
+            if let state = request.state { _ = pane.report(state: state, reason: nil, agent: request.agent) }
+            let b = board(key)
+            let text = b.context(for: sender.shortID, folder: folderName(forKey: key))
+            let unread = b.unread(for: sender.shortID)
+            if !unread.isEmpty { updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: sender.shortID) } }
+            updateBadge()
+            return ControlResponse(text: text)
+
+        default:
+            return .failure("not a team command")
         }
     }
 }

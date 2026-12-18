@@ -55,6 +55,15 @@ public enum CommandLineParser {
           Close a session. Refuses while something is running unless --force.
       relay workflow list | show NAME | run NAME | save NAME --sessions 1,2 | rm NAME
           Saved sets of sessions you can start again. See `relay workflow help`.
+      relay share TEXT...           (team) post a note to your folder's shared board
+      relay board [-n N] [--folder NAME]
+                                     read the board: notes and messages, newest last
+      relay msg TO TEXT... [--deliver]
+          Message sessions in your folder. TO: a number, an id, an agent name
+          (codex, claude…), a title, or all; comma-separate several. --deliver
+          also types it into a recipient that is waiting for input.
+      relay inbox [--peek]           your unread messages (marks them read)
+      relay peers                    the sessions in your folder: agent, state
       relay status working|waiting|done [REASON...]
           Report this session's agent status (exact, instead of Relay's guess).
       relay hooks install claude|codex [--write]
@@ -156,6 +165,43 @@ public enum CommandLineParser {
             let reason = args.joined(separator: " ")
             return .request(ControlRequest(command: .status, session: here, text: reason.isEmpty ? nil : reason,
                                            state: state), json: false)
+
+        case "share", "note":
+            let text = args.joined(separator: " ")
+            guard !text.isEmpty else { throw CLIUsageError(message: "relay share: missing TEXT") }
+            return .request(ControlRequest(command: .share, session: here, text: text), json: false)
+
+        case "board":
+            var request = ControlRequest(command: .board, session: here, lines: 30)
+            while let arg = args.popFirst() {
+                switch arg {
+                case "-n": request.lines = Int(try value(&args, for: arg)) ?? 30
+                case "--folder": request.folder = try value(&args, for: arg)
+                default: throw CLIUsageError(message: "relay board: unknown argument \(arg)")
+                }
+            }
+            guard request.session != nil || request.folder != nil else {
+                throw CLIUsageError(message: "relay board: run it inside a Relay session or pass --folder NAME")
+            }
+            return .request(request, json: false)
+
+        case "msg", "message", "tell":
+            var deliver = false
+            var rest: [String] = []
+            while let arg = args.popFirst() {
+                if arg == "--deliver" { deliver = true } else { rest.append(arg) }
+            }
+            guard rest.count >= 2 else { throw CLIUsageError(message: "relay msg: usage: relay msg TO TEXT...") }
+            return .request(ControlRequest(command: .message, session: here, text: rest.dropFirst().joined(separator: " "),
+                                           recipients: rest[0], deliver: deliver), json: false)
+
+        case "inbox":
+            guard let here else { throw CLIUsageError(message: "relay inbox: run it inside a Relay session") }
+            return .request(ControlRequest(command: .inbox, session: here, peek: args.contains("--peek")), json: false)
+
+        case "peers", "team":
+            guard let here else { throw CLIUsageError(message: "relay peers: run it inside a Relay session") }
+            return .request(ControlRequest(command: .peers, session: here), json: args.contains("--json"))
 
         case "hook":
             guard let source = args.popFirst() else { throw CLIUsageError(message: "relay hook: claude or codex") }

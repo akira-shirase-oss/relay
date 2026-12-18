@@ -154,7 +154,14 @@ struct SidebarView: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            if session.needsAttention {
+            let unread = store.unreadCount(session)
+            if unread > 0 {
+                Label("\(unread)", systemImage: "envelope.fill")
+                    .labelStyle(.titleAndIcon)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Self.waitingColor)
+                    .help("\(unread) unread message\(unread == 1 ? "" : "s") from other agents")
+            } else if session.needsAttention {
                 Circle().fill(Self.waitingColor)
                     .frame(width: 7, height: 7)
                     .help(session.isUnseen ? "New session you have not opened yet"

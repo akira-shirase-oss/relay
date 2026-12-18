@@ -54,6 +54,10 @@ case .request(let request, let json):
         print(CommandLineParser.table(response.sessions ?? []))
     case .read:
         print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
+    case .share:
+        print("shared with the folder's board")
+    case .message, .board, .inbox, .peers, .context:
+        print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
     case .send, .focus, .notify, .run, .status:
         break
     case .folders:
@@ -82,9 +86,21 @@ case .hook(let source, let payload):
         report = nil
     }
     if let report {
-        _ = try? ControlSocket.send(ControlRequest(command: .status, session: session, text: report.reason,
-                                                   state: report.state, agent: report.agent),
-                                    to: socketPath, timeout: 2)
+        if report.wantsContext {
+            // Report status and fetch the folder's board in one round trip;
+            // Claude adds the printed text to what it sees for this prompt.
+            let reply = try? ControlSocket.send(ControlRequest(command: .context, session: session,
+                                                               state: report.state.isEmpty ? nil : report.state,
+                                                               agent: report.agent), to: socketPath, timeout: 2)
+            if let context = reply?.text, !context.isEmpty {
+                let event = report.state.isEmpty ? "SessionStart" : "UserPromptSubmit"
+                print(AgentHooks.claudeContextOutput(event: event, context: context))
+            }
+        } else {
+            _ = try? ControlSocket.send(ControlRequest(command: .status, session: session, text: report.reason,
+                                                       state: report.state, agent: report.agent),
+                                        to: socketPath, timeout: 2)
+        }
     }
     exit(0)
 

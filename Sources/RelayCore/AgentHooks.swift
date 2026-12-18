@@ -13,6 +13,10 @@ public enum AgentHooks {
         public var reason: String?
         /// The agent's command name, e.g. "claude".
         public var agent: String
+        /// True for events where the agent can take extra context (Claude
+        /// Code's UserPromptSubmit and SessionStart): the hook then prints the
+        /// folder's board and unread messages for it.
+        public var wantsContext = false
     }
 
     public static func claude(_ json: Data) -> Report? {
@@ -20,12 +24,19 @@ public enum AgentHooks {
               let event = object["hook_event_name"] as? String else { return nil }
         let message = (object["message"] as? String).map { String($0.prefix(200)) }
         switch event {
-        case "UserPromptSubmit", "PostToolUse":
+        case "UserPromptSubmit":
+            return Report(state: "working", reason: nil, agent: "claude", wantsContext: true)
+        case "SessionStart":
+            return Report(state: "", reason: nil, agent: "claude", wantsContext: true)
+        case "PostToolUse":
             return Report(state: "working", reason: nil, agent: "claude")
         case "Notification":
             return Report(state: "waiting", reason: message ?? "Needs you", agent: "claude")
         case "Stop":
-            return Report(state: "done", reason: "Turn finished", agent: "claude")
+            // Claude's own last words for the turn, first line.
+            let last = (object["last_assistant_message"] as? String)?
+                .split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) }
+            return Report(state: "done", reason: last ?? "Turn finished", agent: "claude")
         default:
             return nil
         }
@@ -58,7 +69,14 @@ public enum AgentHooks {
     // MARK: Installing
 
     /// The Claude Code events Relay listens to.
-    public static let claudeEvents = ["UserPromptSubmit", "PostToolUse", "Notification", "Stop"]
+    public static let claudeEvents = ["SessionStart", "UserPromptSubmit", "PostToolUse", "Notification", "Stop"]
+
+    /// Claude Code's hook output that adds `context` to what Claude sees.
+    public static func claudeContextOutput(event: String, context: String) -> String {
+        let object: [String: Any] = ["hookSpecificOutput": ["hookEventName": event, "additionalContext": context]]
+        let data = (try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
 
     /// Adds `command` as a hook for each event in a Claude Code settings
     /// object, keeping everything else. Returns nil when it is already there.

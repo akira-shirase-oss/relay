@@ -7,6 +7,10 @@ import Foundation
 public struct ControlRequest: Codable, Equatable, Sendable {
     public enum Command: String, Codable, Sendable {
         case new, list, read, send, focus, notify, close, run, folders, newFolder, removeFolder, status
+        /// Team commands: post a note, read the board, message sessions,
+        /// read your inbox, list the sessions in your folder, and the
+        /// context a Claude hook adds to a prompt.
+        case share, board, message, inbox, peers, context
     }
 
     public var command: Command
@@ -38,11 +42,19 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var state: String?
     /// For `status`: the agent's command name, when Relay could not tell.
     public var agent: String?
+    /// For `message`: who to send to (comma-separated: numbers, ids, agent
+    /// names such as "codex", session titles, or "all").
+    public var recipients: String?
+    /// For `message`: also type it into a recipient that is waiting for input.
+    public var deliver: Bool?
+    /// For `inbox`: leave the messages unread.
+    public var peek: Bool?
 
     public init(command: Command, session: String? = nil, directory: String? = nil, title: String? = nil,
                 text: String? = nil, lines: Int? = nil, focus: Bool? = nil, parent: String? = nil,
                 force: Bool? = nil, workflow: Workflow? = nil, folder: String? = nil,
-                workingDirectory: String? = nil, state: String? = nil, agent: String? = nil) {
+                workingDirectory: String? = nil, state: String? = nil, agent: String? = nil,
+                recipients: String? = nil, deliver: Bool? = nil, peek: Bool? = nil) {
         self.command = command
         self.session = session
         self.directory = directory
@@ -57,6 +69,9 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         self.workingDirectory = workingDirectory
         self.state = state
         self.agent = agent
+        self.recipients = recipients
+        self.deliver = deliver
+        self.peek = peek
     }
 }
 

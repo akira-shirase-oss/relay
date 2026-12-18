@@ -225,7 +225,7 @@ import Testing
         #expect(claude(#"{"hook_event_name":"Notification","message":"Claude needs your permission to use Bash"}"#)
                 == .init(state: "waiting", reason: "Claude needs your permission to use Bash", agent: "claude"))
         #expect(claude(#"{"hook_event_name":"Stop"}"#)?.state == "done")
-        #expect(claude(#"{"hook_event_name":"SessionStart"}"#) == nil)
+        #expect(claude(#"{"hook_event_name":"SubagentStop"}"#) == nil)
         #expect(claude("not json") == nil)
         #expect(claude(#"{"message":"x"}"#) == nil)
     }
@@ -351,5 +351,76 @@ import Testing
         #expect(banner.contains("was running: npm run dev"))
         // Only Relay's own dim/reset codes remain.
         #expect(banner.components(separatedBy: "\u{1B}[").count - 1 == 4)
+    }
+}
+
+@Suite struct BoardTests {
+    @Test func messagesAreUnreadUntilMarked() {
+        var board = Board()
+        board.post(BoardEntry(kind: .note, from: "Claude Code #1", fromSession: "a", text: "API is /v2"))
+        board.post(BoardEntry(kind: .message, from: "Claude Code #1", fromSession: "a", to: ["b"], text: "review api/"))
+        #expect(board.unread(for: "b").map(\.text) == ["review api/"])
+        #expect(board.unread(for: "a").isEmpty, "the sender has nothing unread")
+        board.markRead(Set(board.unread(for: "b").map(\.id)), by: "b")
+        #expect(board.unread(for: "b").isEmpty)
+        #expect(board.notes.count == 1)
+    }
+
+    @Test func capsTextAndEntries() {
+        var board = Board()
+        board.post(BoardEntry(kind: .note, from: "x", fromSession: nil, text: String(repeating: "y", count: 10_000)))
+        #expect(board.entries[0].text.count == Board.maximumText)
+        for i in 0..<(Board.maximumEntries + 10) { board.post(BoardEntry(kind: .note, from: "x", fromSession: nil, text: "\(i)")) }
+        #expect(board.entries.count == Board.maximumEntries)
+        #expect(board.entries.last?.text == "\(Board.maximumEntries + 9)")
+    }
+
+    @Test func contextForAnAgentIsBoundedAndNamesTheFolder() throws {
+        var board = Board()
+        #expect(board.context(for: "b", folder: "api") == nil, "nothing to say, nothing added")
+        board.post(BoardEntry(kind: .note, from: "Codex #2", fromSession: "c", text: "tests need DATABASE_URL\nsecond line"))
+        board.post(BoardEntry(kind: .message, from: "You", fromSession: nil, to: ["b"], text: "ship it after review"))
+        let context = try #require(board.context(for: "b", folder: "api"))
+        #expect(context.contains("\"api\" folder"))
+        #expect(context.contains("- Codex #2: tests need DATABASE_URL second line"))
+        #expect(context.contains("Messages for you:\n- from You: ship it after review"))
+        for _ in 0..<40 { board.post(BoardEntry(kind: .note, from: "x", fromSession: nil, text: String(repeating: "z", count: 300))) }
+        #expect(try #require(board.context(for: "b", folder: "api", limit: 1_000)).count <= 1_000)
+    }
+
+    @Test func savesOwnerOnly() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-board-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var board = Board()
+        board.post(BoardEntry(kind: .note, from: "x", fromSession: nil, text: "hi"))
+        try board.save(to: url)
+        #expect(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int == 0o600)
+        #expect(Board.load(from: url) == board)
+        #expect(Board.load(from: url.appendingPathExtension("nope")) == Board())
+    }
+
+    @Test func claudeHookContextEventsAndStopSummary() throws {
+        let submit = try #require(AgentHooks.claude(Data(#"{"hook_event_name":"UserPromptSubmit","prompt":"go"}"#.utf8)))
+        #expect(submit.wantsContext && submit.state == "working")
+        let start = try #require(AgentHooks.claude(Data(#"{"hook_event_name":"SessionStart","source":"startup"}"#.utf8)))
+        #expect(start.wantsContext && start.state.isEmpty)
+        let stop = AgentHooks.claude(Data(#"{"hook_event_name":"Stop","last_assistant_message":"Fixed the login bug.\nDetails…"}"#.utf8))
+        #expect(stop?.reason == "Fixed the login bug.")
+        let out = AgentHooks.claudeContextOutput(event: "UserPromptSubmit", context: "hello")
+        let parsed = try JSONSerialization.jsonObject(with: Data(out.utf8)) as? [String: [String: String]]
+        #expect(parsed?["hookSpecificOutput"] == ["hookEventName": "UserPromptSubmit", "additionalContext": "hello"])
+    }
+
+    @Test func teamCommandsParse() throws {
+        let env = ["RELAY_SESSION_ID": "me"]
+        #expect(try CommandLineParser.parse(["share", "API", "is", "v2"], environment: env)
+                == .request(ControlRequest(command: .share, session: "me", text: "API is v2"), json: false))
+        #expect(try CommandLineParser.parse(["msg", "codex,2", "please", "review", "--deliver"], environment: env)
+                == .request(ControlRequest(command: .message, session: "me", text: "please review", recipients: "codex,2", deliver: true), json: false))
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["msg", "codex"], environment: env) }
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["inbox"]) }
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["board"]) }
+        #expect(try CommandLineParser.parse(["board", "--folder", "api"])
+                == .request(ControlRequest(command: .board, lines: 30, folder: "api"), json: false))
     }
 }
