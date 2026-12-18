@@ -42,6 +42,9 @@ sidebar.
 - **Review inbox (⌥⌘R).** Every finished agent turn that changed files lands
   in one list with the agent's own summary, the files and their diffs, and
   Merge / Commit / Send back / Set aside (git stash, recoverable).
+- **Collision guard.** When two sessions edit the same file within 30
+  minutes, both agents and you are warned. `relay claim src/api --for 2h`
+  reserves a path: other agents' edits there are handed to you.
 - **Agents as a team.** Every folder has a shared board. Agents post notes
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's

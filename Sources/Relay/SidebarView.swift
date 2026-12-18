@@ -202,8 +202,8 @@ struct SidebarView: View {
                             .help("Running in its own git worktree")
                     }
                 }
-                // Nested rows already show who opened them: show the command.
-                Text(depth > 0 ? (session.launchCommand ?? session.subtitle) : session.subtitle)
+                // A collision warning first; nested rows show their command.
+                Text(session.collisionNote ?? (depth > 0 ? (session.launchCommand ?? session.subtitle) : session.subtitle))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

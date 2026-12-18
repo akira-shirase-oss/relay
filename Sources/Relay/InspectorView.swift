@@ -396,6 +396,22 @@ private struct TeamView: View {
                 Text("\(peers.count) sessions").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
+            let peerIDs = Set(peers.map(\.shortID))
+            let claims = store.claims.live(now: Date()).filter { peerIDs.contains($0.session) }
+            if !claims.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(claims, id: \.path) { claim in
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock").font(.system(size: 9)).foregroundStyle(.secondary)
+                            Text(ActivityTracker.shortPath(claim.path)).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                            Spacer()
+                            Text(peers.first { $0.shortID == claim.session }.map(store.displayName) ?? claim.session)
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.bottom, 6)
+            }
             Divider()
             if board.entries.isEmpty {
                 VStack(spacing: 6) {

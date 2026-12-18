@@ -62,7 +62,7 @@ case .request(let request, let json):
         if let flags = response.text, !flags.isEmpty { print(flags) }
     case .permission:
         break
-    case .review:
+    case .review, .claim, .release, .claims:
         print(response.text ?? "")
     case .key:
         break
@@ -135,6 +135,15 @@ case .hook(let source, let payload, let then):
                                          state: report.state, agent: report.agent)
             request.conversation = report.conversation
             request.message = report.fullMessage
+            // PostToolUse of an edit: tell Relay which file (collision guard).
+            if let input = stdinData, let object = try? JSONSerialization.jsonObject(with: input) as? [String: Any],
+               object["hook_event_name"] as? String == "PostToolUse",
+               ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(object["tool_name"] as? String ?? ""),
+               let toolInput = object["tool_input"] as? [String: Any],
+               let path = (toolInput["file_path"] ?? toolInput["notebook_path"]) as? String {
+                let cwd = object["cwd"] as? String ?? FileManager.default.currentDirectoryPath
+                request.paths = [path.hasPrefix("/") ? path : (cwd as NSString).appendingPathComponent(path)]
+            }
             _ = try? ControlSocket.send(request, to: socketPath, timeout: 2)
         }
     }

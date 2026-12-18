@@ -974,3 +974,44 @@ import Testing
         #expect(back == q)
     }
 }
+
+@Suite struct CollisionTests {
+    let t0 = Date(timeIntervalSinceReferenceDate: 10_000)
+
+    @Test func secondEditorIsWarnedOnce() {
+        var ledger = EditLedger()
+        #expect(ledger.record(path: "/r/src/a.ts", session: "claude", at: t0).isEmpty)
+        #expect(ledger.record(path: "/r/src/a.ts", session: "codex", at: t0 + 60) == ["claude"])
+        #expect(ledger.record(path: "/r/src/a.ts", session: "codex", at: t0 + 120).isEmpty, "not on every edit")
+        #expect(ledger.record(path: "/r/src/b.ts", session: "codex", at: t0 + 130).isEmpty, "different file")
+        #expect(ledger.record(path: "/private/tmp/x", session: "a", at: t0).isEmpty)
+        #expect(ledger.record(path: "/tmp/x", session: "b", at: t0 + 1) == ["a"], "same file, other spelling")
+    }
+
+    @Test func oldEditsDoNotCount() {
+        var ledger = EditLedger()
+        ledger.record(path: "/r/a", session: "x", at: t0)
+        #expect(ledger.record(path: "/r/a", session: "y", at: t0 + EditLedger.window + 1).isEmpty)
+        ledger.forget(session: "y")
+        #expect(ledger.recent(now: t0 + EditLedger.window + 2).isEmpty)
+    }
+
+    @Test func claimsCoverFoldersAndExpire() {
+        var claims = Claims()
+        #expect(claims.claim(["/r/src/api"], session: "claude", for: 3600, now: t0).isEmpty)
+        #expect(claims.owner(of: "/r/src/api/user.ts", excluding: "codex", now: t0 + 10)?.session == "claude")
+        #expect(claims.owner(of: "/r/src/api-v2/x.ts", excluding: "codex", now: t0 + 10) == nil, "same prefix, other folder")
+        #expect(claims.owner(of: "/r/src/api/user.ts", excluding: "claude", now: t0 + 10) == nil, "the owner is free")
+        #expect(claims.owner(of: "/r/src/api/user.ts", excluding: "codex", now: t0 + 3601) == nil, "expired")
+        let refused = claims.claim(["/r/src/api/user.ts"], session: "codex", for: 600, now: t0 + 20)
+        #expect(refused.first?.session == "claude", "cannot claim inside another live claim")
+        claims.release(nil, session: "claude")
+        #expect(claims.claim(["/r/src/api/user.ts"], session: "codex", for: 600, now: t0 + 30).isEmpty)
+    }
+
+    @Test func durations() {
+        #expect(parseDuration("2h") == 7200 && parseDuration("30m") == 1800 && parseDuration("1h30m") == 5400)
+        #expect(parseDuration("45") == 2700, "bare number = minutes")
+        #expect(parseDuration("soon") == nil && parseDuration("0m") == nil)
+    }
+}

@@ -18,6 +18,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case permission, flags
         /// The Review inbox listing.
         case review
+        /// Reserve, release and list paths (PRD 2).
+        case claim, release, claims
     }
 
     public var command: Command
@@ -60,6 +62,11 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var message: String?
     /// For `send`: type the text without pressing Return.
     public var noEnter: Bool?
+    /// Files involved: edited files (`status` from PostToolUse) or paths to
+    /// claim/release.
+    public var paths: [String]?
+    /// For `claim`: seconds.
+    public var duration: Double?
     /// For `inbox`: leave the messages unread.
     public var peek: Bool?
 

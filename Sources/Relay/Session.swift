@@ -64,6 +64,8 @@ final class Session: Identifiable {
     var isUnseen = false
     /// The session that opened this one with `relay new` (shown nested under it).
     var parentID: Session.ID?
+    /// Set when another session edited the same file recently (PRD 2).
+    var collisionNote: String?
     /// Hides the sessions this one opened.
     var childrenCollapsed = false
     /// The sidebar folder holding this session, if any.
@@ -195,6 +197,9 @@ final class SessionStore {
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var nextNumber = 0
+    /// Collision guard (PRD 2).
+    @ObservationIgnored var ledger = EditLedger()
+    var claims = Claims()
     /// The Review inbox (PRD 1).
     var review: ReviewQueue = SessionStore.loadReview()
     @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
@@ -330,6 +335,7 @@ final class SessionStore {
         guard selectedID != id else { return }
         selectedID = id
         selected?.isUnseen = false
+        selected?.collisionNote = nil
         onSelectionChange?()
         updateFocus()
     }
@@ -358,6 +364,8 @@ final class SessionStore {
         for pane in session.panes { pane.terminate() }
         guard let i = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: i)
+        claims.release(nil, session: session.shortID)
+        ledger.forget(session: session.shortID)
         reorder() // the sessions it opened move up a level
         if selectedID == session.id {
             select(sessions.isEmpty ? nil : sessions[min(i, sessions.count - 1)].id)
@@ -609,7 +617,7 @@ extension SessionStore {
         let lastExit = session.focusedPane?.blocks.last(where: { !$0.isRunning })?.exitCode
         let result = SessionInfo(state: session.activity.stateName, number: number, id: session.shortID,
                            title: session.title, directory: session.focusedPane?.directory,
-                           detail: session.subtitle, agent: session.activity.agent?.name,
+                           detail: session.collisionNote ?? session.subtitle, agent: session.activity.agent?.name,
                            lastExitCode: lastExit, openedBy: session.openedBy,
                            command: session.launchCommand ?? session.focusedPane?.blocks.first?.command,
                            folder: session.folderID.flatMap { id in folders.first { $0.id == id }?.name })
@@ -727,6 +735,7 @@ extension SessionStore {
                 return .failure("no session \(request.session ?? "")")
             }
             if let message = request.message, !message.isEmpty { pane.recordReply(message) }
+            for path in request.paths ?? [] { recordEdit(path: path, by: session) }
             guard pane.report(state: request.state ?? "", reason: request.text, agent: request.agent,
                               conversation: request.conversation) else {
                 return .failure("unknown state \(request.state ?? "")")
@@ -740,6 +749,24 @@ extension SessionStore {
         case .review:
             return ControlResponse(text: review.listing())
 
+        case .claim:
+            guard let session = session(matching: request.session), let paths = request.paths else { return .failure("no session") }
+            let refused = claims.claim(paths, session: session.shortID, for: request.duration ?? Claims.defaultDuration, now: Date())
+            let names = Dictionary(uniqueKeysWithValues: sessions.map { ($0.shortID, displayName($0)) })
+            if refused.isEmpty { return ControlResponse(text: "claimed \(paths.map(ActivityTracker.shortPath).joined(separator: ", "))") }
+            return .failure("already claimed: " + refused.map { "\(ActivityTracker.shortPath($0.path)) by \(names[$0.session] ?? $0.session)" }.joined(separator: ", "))
+
+        case .release:
+            guard let session = session(matching: request.session) else { return .failure("no session") }
+            claims.release(request.paths, session: session.shortID)
+            return ControlResponse(text: "released")
+
+        case .claims:
+            let names = Dictionary(uniqueKeysWithValues: sessions.map { ($0.shortID, displayName($0)) })
+            let live = claims.live(now: Date())
+            if live.isEmpty { return ControlResponse(text: "No claims.") }
+            return ControlResponse(text: live.map { "\(ActivityTracker.shortPath($0.path))\t\(names[$0.session] ?? $0.session)\tuntil \($0.until.formatted(date: .omitted, time: .shortened))" }.joined(separator: "\n"))
+
         case .flags:
             // Sandboxes start agents with their own flags; this is the Mac.
             return ControlResponse(text: permissionMode.flags(for: request.text ?? "").joined(separator: " "))
@@ -749,7 +776,17 @@ extension SessionStore {
                   let tool = request.text else { return ControlResponse() }
             let input = request.message.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
             let directory = request.workingDirectory ?? pane.directory ?? NSHomeDirectory()
-            let decision = PermissionPolicy.decide(tool: tool, input: input, projectDirectory: directory, mode: permissionMode)
+            var decision = PermissionPolicy.decide(tool: tool, input: input, projectDirectory: directory, mode: permissionMode)
+            // Another session's claim: the user decides, in every automatic mode.
+            if permissionMode != .ask, decision.verdict == .allow, ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(tool),
+               let raw = (input["file_path"] ?? input["notebook_path"]) as? String {
+                let path = raw.hasPrefix("/") ? raw : (directory as NSString).appendingPathComponent(raw)
+                if let claim = claims.owner(of: path, excluding: session.shortID, now: Date()) {
+                    let holder = sessions.first { $0.shortID == claim.session }.map(displayName) ?? claim.session
+                    decision = PermissionDecision(verdict: .ask, reason: "Claimed by \(holder) until \(claim.until.formatted(date: .omitted, time: .shortened))",
+                                                  tool: tool, summary: decision.summary)
+                }
+            }
             pane.recordDecision(decision)
             if decision.verdict == .deny {
                 Notifier.shared.post(title: "Relay blocked \(session.title)", body: "\(decision.reason): \(decision.summary)",
@@ -982,6 +1019,10 @@ extension SessionStore {
                   let files = try? await git.changes(in: root) else { return }
             let branch = await git.branch(in: root)
             guard let self, !Task.isCancelled else { return }
+            // Agents without edit hooks (Codex…): their turn's files feed the guard.
+            if let session = self.sessions.first(where: { $0.shortID == sessionID }) {
+                for file in files { self.recordEdit(path: (root as NSString).appendingPathComponent(file.path), by: session) }
+            }
             if let item = self.review.record(sessionID: sessionID, sessionTitle: title, agent: agent, directory: root,
                                              worktree: worktree, branch: branch, files: files, summary: summary, at: Date()) {
                 self.onReviewItem?(item)
@@ -1034,5 +1075,31 @@ extension SessionStore {
         guard let pane = session(forReview: item)?.focusedPane, !comment.isEmpty else { return }
         pane.send(command: comment)
         resolveReview(item, as: .sentBack)
+    }
+}
+
+// MARK: - Collision guard
+
+extension SessionStore {
+    /// Records that `session` edited `path`; warns both sides on a new overlap.
+    func recordEdit(path: String, by session: Session) {
+        let others = ledger.record(path: path, session: session.shortID, at: Date())
+        guard !others.isEmpty else { return }
+        let short = ActivityTracker.shortPath(path)
+        for otherID in others {
+            guard let other = sessions.first(where: { $0.shortID == otherID }) else { continue }
+            let me = displayName(session), them = displayName(other)
+            session.collisionNote = "⚠ \(them) also edited \(URL(fileURLWithPath: path).lastPathComponent)"
+            other.collisionNote = "⚠ \(me) also edited \(URL(fileURLWithPath: path).lastPathComponent)"
+            // Both agents hear about it (Claude gets it with its next prompt).
+            for (target, peer) in [(session, them), (other, me)] {
+                updateBoard(boardKey(for: target)) {
+                    $0.post(BoardEntry(kind: .message, from: "Relay", fromSession: nil, to: [target.shortID],
+                                       text: "\(peer) is also editing \(short). Coordinate before changing it further (relay msg), or reserve it with relay claim."))
+                }
+            }
+            Notifier.shared.post(title: "Two agents edited the same file", body: "\(me) and \(them): \(short)", sessionID: session.id)
+        }
+        updateBadge()
     }
 }

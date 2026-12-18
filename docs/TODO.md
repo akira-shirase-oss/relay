@@ -7,9 +7,11 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       turn end; Inbox view (list, diff, actions); Merge / Commit / Set aside
       (git stash, recoverable) / Send back / Dismiss; `relay review`;
       end-to-end run (create, update, clear after commit); released
-- [ ] 2. Collision guard: edit ledger + claims (core, tests); PostToolUse
-      feed; warnings (notification, avatar, board); `relay claim/release/claims`;
-      claims in the permission decision; end-to-end run; release
+- [x] 2. Collision guard (0.5.1): edit ledger + claims (core, tests);
+      PostToolUse feed and turn-end files for other agents; warnings
+      (notification, ⚠ on both sessions, board message to both agents);
+      `relay claim/release/claims`; claims hand edits to the user in every
+      automatic mode; released when a session closes; end-to-end run
 - [ ] 3. Turn checks: check spec + runner; badge + inbox; send failures back;
       `.relay/checks.json`; end-to-end run; release
 

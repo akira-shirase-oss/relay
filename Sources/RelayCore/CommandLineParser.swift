@@ -80,6 +80,10 @@ public enum CommandLineParser {
       relay inbox [--peek]           your unread messages (marks them read)
       relay peers                    the sessions in your folder: agent, state
       relay review                   finished agent work waiting in the Review inbox
+      relay claim PATH... [--for 2h] reserve files or folders for this session; other
+                                     agents' edits there are handed to the user
+      relay release [PATH...]        end your claims (all of them without PATH)
+      relay claims                   live claims and who holds them
       relay status working|waiting|done [REASON...]
           Report this session's agent status (exact, instead of Relay's guess).
       relay hooks install claude|codex [--write]
@@ -264,6 +268,34 @@ public enum CommandLineParser {
         case "peers", "team":
             guard let here else { throw CLIUsageError(message: "relay peers: run it inside a Relay session") }
             return .request(ControlRequest(command: .peers, session: here), json: args.contains("--json"))
+
+        case "claim":
+            var duration: Double?
+            var paths: [String] = []
+            while let arg = args.popFirst() {
+                if arg == "--for" {
+                    guard let d = parseDuration(try value(&args, for: arg)) else { throw CLIUsageError(message: "relay claim: --for takes 30m, 2h…") }
+                    duration = d
+                } else {
+                    paths.append(arg.expandingTilde(relativeTo: currentDirectory))
+                }
+            }
+            guard !paths.isEmpty else { throw CLIUsageError(message: "relay claim PATH... [--for 2h]") }
+            guard let here else { throw CLIUsageError(message: "relay claim: run it inside a Relay session") }
+            var request = ControlRequest(command: .claim, session: here)
+            request.paths = paths
+            request.duration = duration
+            return .request(request, json: false)
+
+        case "release", "unclaim":
+            guard let here else { throw CLIUsageError(message: "relay release: run it inside a Relay session") }
+            var request = ControlRequest(command: .release, session: here)
+            let paths = args.filter { $0 != "--all" }.map { $0.expandingTilde(relativeTo: currentDirectory) }
+            request.paths = paths.isEmpty ? nil : paths
+            return .request(request, json: false)
+
+        case "claims":
+            return .request(ControlRequest(command: .claims), json: false)
 
         case "review", "inbox-review":
             return .request(ControlRequest(command: .review), json: false)
