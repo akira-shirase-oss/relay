@@ -37,7 +37,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self?.store.newSession(in: folder.directory, command: agent.command, folder: .folder(folder.id))
             },
             onMergeWorktree: { [weak self] in self?.mergeWorktree(of: $0) },
-            onDiscardWorktree: { [weak self] in self?.discardWorktree(of: $0) }))
+            onDiscardWorktree: { [weak self] in self?.discardWorktree(of: $0) },
+            onStartAgentIsolated: { [weak self] agent, dir in self?.startAgent(agent, in: dir, isolated: true) },
+            onRunWorkflow: { [weak self] entry, dir in self?.runWorkflow(entry, from: dir) },
+            onExportTranscript: { [weak self] in self?.exportTranscript() }))
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 360
@@ -75,8 +78,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     private func wireStore() {
+        content.onOpenFromOverview = { [weak self] id in
+            guard let self else { return }
+            self.content.showsOverview = false
+            self.store.select(id)
+            self.content.reload()
+            self.updateTitle()
+        }
         store.onSelectionChange = { [weak self] in
             guard let self else { return }
+            // Picking a session in the sidebar leaves the Overview.
+            if self.content.showsOverview { self.content.showsOverview = false }
             self.content.reload()
             self.updateTitle()
             self.refreshChanges()
@@ -117,7 +129,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     var debugLayout: String {
         "inspector collapsed=\(inspectorItem.isCollapsed) width=\(Int(inspectorItem.viewController.view.frame.width)) "
-            + "content width=\(Int(content.view.frame.width)) window width=\(Int(window?.frame.width ?? 0))"
+            + "content width=\(Int(content.view.frame.width)) window width=\(Int(window?.frame.width ?? 0)) "
+            + "fills screen=\((window as? RelayWindow)?.fillsScreen ?? false)"
     }
 
     // MARK: Actions
@@ -132,11 +145,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         split.toggleSidebar(nil)
     }
 
-    /// Shows a session and puts the window in full screen.
+    /// Shows a session with the window filling the current screen
+    /// (double-click a session; double-click again to restore the size).
     func openFullScreen(_ id: Session.ID) {
+        let wasSelected = store.selectedID == id
         store.select(id)
-        guard let window else { return }
-        if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        guard let window = window as? RelayWindow else { return }
+        if wasSelected { window.toggleFillScreen() } else { window.fillScreen() }
         focusTerminal()
     }
 
@@ -145,6 +160,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     func reloadContent() { content.reload() }
+
+    var showsOverview: Bool { content.showsOverview }
+
+    /// ⇧⌘O: every project at a glance, or back to the selected session.
+    func toggleOverview() {
+        content.showsOverview.toggle()
+        window?.title = content.showsOverview ? "Overview — Relay" : (store.selected.map { "\($0.title) — Relay" } ?? "Relay")
+        if !content.showsOverview { focusTerminal() }
+    }
 
     func focusTerminal() {
         content.focusSelectedPane()
@@ -363,10 +387,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     // MARK: Toolbar
 
     private static let inspectorToggle = NSToolbarItem.Identifier("toggleInspector")
+    private static let overviewToggle = NSToolbarItem.Identifier("overview")
     private static let newSession = NSToolbarItem.Identifier("newSession")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, Self.newSession, .flexibleSpace, Self.inspectorToggle]
+        [.toggleSidebar, .sidebarTrackingSeparator, Self.newSession, Self.overviewToggle, .flexibleSpace, Self.inspectorToggle]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -384,6 +409,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
             item.target = self
             item.action = #selector(inspectorButton)
+        case Self.overviewToggle:
+            item.label = "Overview"
+            item.toolTip = "All projects at a glance (⇧⌘O)"
+            item.image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "Overview")
+            item.target = self
+            item.action = #selector(overviewButton)
         case Self.newSession:
             item.label = "New Session"
             item.toolTip = "New session (⌘T)"
@@ -398,4 +429,5 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     @objc private func inspectorButton() { toggleInspector() }
     @objc private func newSessionButton() { store.newSession() }
+    @objc private func overviewButton() { toggleOverview() }
 }

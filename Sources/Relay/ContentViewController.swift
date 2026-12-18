@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 /// Shows the selected session's panes. Terminal views are re-parented, never
 /// recreated, so switching sessions keeps scrollback and running programs.
@@ -24,10 +25,26 @@ final class ContentViewController: NSViewController {
     /// Rebuilds the view tree for the selected session.
     /// Panes currently on screen; only these use Metal.
     private var visiblePanes: [Pane] = []
+    /// Shows the Overview instead of the selected session.
+    var showsOverview = false { didSet { if showsOverview != oldValue { reload() } } }
+    var onOpenFromOverview: ((Session.ID) -> Void)?
 
     func reload(focus: Bool = true) {
         view.subviews.forEach { $0.removeFromSuperview() }
         defer { updateRenderers() }
+        if showsOverview {
+            shownSessionID = nil
+            let overview = NSHostingView(rootView: OverviewView(store: store) { [weak self] id in self?.onOpenFromOverview?(id) })
+            overview.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(overview)
+            NSLayoutConstraint.activate([
+                overview.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                overview.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                overview.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+                overview.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            ])
+            return
+        }
         guard let session = store.selected else { shownSessionID = nil; return }
         shownSessionID = session.id
         let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }
@@ -51,7 +68,9 @@ final class ContentViewController: NSViewController {
     /// Puts on-screen panes on Metal and everything else on Core Text.
     private func updateRenderers() {
         let shown: [Pane]
-        if let session = store.selected {
+        if showsOverview {
+            shown = []
+        } else if let session = store.selected {
             let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }
             shown = zoomed.map { [$0] } ?? session.panes
         } else {

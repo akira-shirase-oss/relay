@@ -11,6 +11,9 @@ struct SidebarView: View {
     var onStartAgent: (Agent, Folder) -> Void
     var onMergeWorktree: (Session) -> Void = { _ in }
     var onDiscardWorktree: (Session) -> Void = { _ in }
+    var onStartAgentIsolated: (Agent, String?) -> Void = { _, _ in }
+    var onRunWorkflow: (WorkflowLibrary.Entry, String?) -> Void = { _, _ in }
+    var onExportTranscript: () -> Void = {}
 
     private enum Renaming: Equatable { case session(Session.ID), folder(Folder.ID) }
     @State private var renaming: Renaming?
@@ -51,6 +54,17 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        // One menu for sessions, another for empty space; double-click or
+        // Return opens a session full screen.
+        .contextMenu(forSelectionType: Session.ID.self) { ids in
+            if let id = ids.first, let session = store.sessions.first(where: { $0.id == id }) {
+                sessionMenu(session)
+            } else {
+                backgroundMenu
+            }
+        } primaryAction: { ids in
+            if let id = ids.first { onOpenFullScreen(id) }
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) { footer }
         .popover(isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             renameField
@@ -99,6 +113,7 @@ struct SidebarView: View {
 
     @ViewBuilder private func folderMenu(_ folder: Folder) -> some View {
         Button("New Session") { store.newSession(folder: .folder(folder.id)) }
+        workflowMenu("Run Workflow Here", directory: folder.directory, folder: folder)
         let agents = AppEnvironment.shared.installedAgents
         if !agents.isEmpty {
             Menu("Start Agent") {
@@ -183,38 +198,113 @@ struct SidebarView: View {
         .padding(.vertical, 3)
         .help(session.activity.label)
         .tag(session.id)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { onOpenFullScreen(session.id) })
-        .contextMenu {
-            Button("Open Full Screen") { onOpenFullScreen(session.id) }
-            if let command = session.launchCommand {
-                Button("Run Again: \(command.count > 30 ? String(command.prefix(29)) + "…" : command)") {
-                    store.runAgain(session)
-                }
+    }
+
+    // MARK: Right-click menus
+
+    /// Right-click on a session.
+    @ViewBuilder private func sessionMenu(_ session: Session) -> some View {
+        let directory = session.focusedPane?.directory
+        let folder: SessionStore.FolderChoice = session.folderID.map { .folder($0) } ?? .none
+        Button("Fill Screen") { onOpenFullScreen(session.id) }
+        Divider()
+        Button("New Session Here") { store.newSession(in: directory, folder: folder) }
+        Button("Duplicate") {
+            store.newSession(in: directory, command: session.launchCommand, title: session.customTitle, folder: folder)
+        }
+        agentMenu("Start Agent Here", directory: directory, folder: folder)
+        Button("Split Right") { store.select(session.id); store.splitFocused(.horizontal) }
+        Button("Split Down") { store.select(session.id); store.splitFocused(.vertical) }
+        if let command = session.launchCommand {
+            Button("Run Again: \(command.count > 30 ? String(command.prefix(29)) + "…" : command)") {
+                store.runAgain(session)
             }
-            Button("Rename…") { draftTitle = session.title; renaming = .session(session.id) }
-            Menu("Move to Folder") {
-                ForEach(store.folders) { folder in
-                    Button(folder.name) { store.move(session, to: folder.id) }
-                        .disabled(session.folderID == folder.id)
-                }
-                if !store.folders.isEmpty { Divider() }
-                Button("New Folder…") {
-                    let folder = store.createFolder(name: nil, directory: session.focusedPane?.directory)
-                    store.move(session, to: folder.id)
-                    draftTitle = folder.name
-                    renaming = .folder(folder.id)
-                }
-                if session.folderID != nil {
-                    Button("Remove from Folder") { store.move(session, to: nil) }
-                }
+        }
+        Divider()
+        Button("Rename…") { draftTitle = session.title; renaming = .session(session.id) }
+        Menu("Move to Folder") {
+            ForEach(store.folders) { f in
+                Button(f.name) { store.move(session, to: f.id) }
+                    .disabled(session.folderID == f.id)
             }
-            if session.worktree != nil {
-                Divider()
-                Button("Merge Worktree…") { onMergeWorktree(session) }
-                Button("Discard Worktree…") { onDiscardWorktree(session) }
+            if !store.folders.isEmpty { Divider() }
+            Button("New Folder…") {
+                let f = store.createFolder(name: nil, directory: directory)
+                store.move(session, to: f.id)
+                draftTitle = f.name
+                renaming = .folder(f.id)
             }
+            if session.folderID != nil {
+                Button("Remove from Folder") { store.move(session, to: nil) }
+            }
+        }
+        if let directory {
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(directory, forType: .string)
+            }
+            Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: directory) }
+        }
+        Button("Export Transcript…") { store.select(session.id); onExportTranscript() }
+        if session.worktree != nil {
             Divider()
-            Button("Close Session") { store.close(session) }
+            Button("Merge Worktree…") { onMergeWorktree(session) }
+            Button("Discard Worktree…") { onDiscardWorktree(session) }
+        }
+        Divider()
+        Button("Close Session") { store.close(session) }
+    }
+
+    /// Right-click on empty sidebar space.
+    @ViewBuilder private var backgroundMenu: some View {
+        let directory = store.selected?.focusedPane?.directory
+        Button("New Session") { onNewSession() }
+        agentMenu("Start Agent", directory: directory, folder: .none)
+        let agents = AppEnvironment.shared.installedAgents
+        if !agents.isEmpty {
+            Menu("Start Agent in New Worktree") {
+                ForEach(agents) { agent in Button(agent.name) { onStartAgentIsolated(agent, directory) } }
+            }
+        }
+        workflowMenu("Run Workflow", directory: directory, folder: nil)
+        let hosts = SSH.configuredHosts()
+        if !hosts.isEmpty {
+            Menu("SSH") {
+                ForEach(hosts, id: \.self) { host in
+                    Button(host) { store.newSession(command: SSH.command(host: host, remote: nil), title: host, folder: .none) }
+                }
+            }
+        }
+        Divider()
+        Button("New Folder…") { creatingFolder = true }
+        if !store.folders.isEmpty {
+            Button("Expand All Folders") { for f in store.folders { store.setExpanded(true, for: f.id) } }
+            Button("Collapse All Folders") { for f in store.folders { store.setExpanded(false, for: f.id) } }
+        }
+        Divider()
+        Button("Close Finished Sessions") { store.closeFinished() }
+    }
+
+    @ViewBuilder private func agentMenu(_ title: String, directory: String?, folder: SessionStore.FolderChoice) -> some View {
+        let agents = AppEnvironment.shared.installedAgents
+        if !agents.isEmpty {
+            Menu(title) {
+                ForEach(agents) { agent in
+                    Button(agent.name) { store.newSession(in: directory, command: agent.command, folder: folder) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func workflowMenu(_ title: String, directory: String?, folder: Folder?) -> some View {
+        let root = (folder?.directory ?? directory).flatMap(WorkflowLibrary.projectRoot(for:))
+        let entries = WorkflowLibrary.entries(projectRoot: root).filter { $0.problem == nil }
+        if !entries.isEmpty {
+            Menu(title) {
+                ForEach(entries, id: \.path) { entry in
+                    Button("\(entry.name) (\(entry.stepCount))") { onRunWorkflow(entry, folder?.directory ?? directory) }
+                }
+            }
         }
     }
 

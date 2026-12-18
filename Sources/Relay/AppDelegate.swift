@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
+    @objc func toggleOverview(_ sender: Any?) { windowController.toggleOverview() }
     @objc func toggleRelaySidebar(_ sender: Any?) { windowController.toggleSidebar() }
     @objc func biggerFont(_ sender: Any?) { store.fontSize = min(store.fontSize + 1, Theme.maximumFontSize) }
     @objc func smallerFont(_ sender: Any?) { store.fontSize = max(store.fontSize - 1, Theme.minimumFontSize) }
@@ -101,6 +102,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(toggleOverview(_:)):
+            item.state = windowController.showsOverview ? .on : .off
+            return true
         case #selector(toggleGPU(_:)):
             item.state = Theme.gpuRendering ? .on : .off
             item.toolTip = "Smoother drawing of heavy output; off saves about 20–30 MB"
@@ -182,6 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
         let view = submenu(main, "View")
         item(view, "Toggle Sidebar", #selector(toggleRelaySidebar(_:)), "s", [.command, .control])
+        item(view, "Overview", #selector(toggleOverview(_:)), "o", [.command, .shift])
         item(view, "Toggle Inspector", #selector(toggleInspector(_:)), "i")
         view.addItem(.separator())
         item(view, "Bigger", #selector(biggerFont(_:)), "=")

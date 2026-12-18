@@ -1,15 +1,46 @@
 import AppKit
 
-/// The main window. Double-clicking empty title-bar space toggles full
-/// screen (instead of macOS's default zoom), so a session can take the whole
-/// display in one gesture.
+/// The main window. Double-clicking empty title-bar space makes the window
+/// fill the current screen (menu bar and Dock stay); double-clicking again
+/// restores its size. macOS full screen stays on View ▸ Enter Full Screen.
 final class RelayWindow: NSWindow {
+    /// The frame to go back to after filling the screen.
+    private var frameBeforeFill: NSRect?
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown, event.clickCount == 2, isInTitleBarSpace(event.locationInWindow) {
-            toggleFullScreen(nil)
+            toggleFillScreen()
             return
         }
         super.sendEvent(event)
+    }
+
+    var fillsScreen: Bool {
+        guard let visible = screen?.visibleFrame else { return false }
+        return frame.insetBy(dx: -2, dy: -2).contains(visible) && visible.insetBy(dx: -2, dy: -2).contains(frame)
+    }
+
+    /// Fills the current screen's visible area, or restores the old size.
+    func toggleFillScreen() {
+        guard !styleMask.contains(.fullScreen), let visible = screen?.visibleFrame else { return }
+        if fillsScreen {
+            // Back to the old size; with none saved, a centred 70% window.
+            let restored = frameBeforeFill ?? NSRect(x: visible.midX - visible.width * 0.35,
+                                                     y: visible.midY - visible.height * 0.35,
+                                                     width: visible.width * 0.7, height: visible.height * 0.7)
+            setFrame(restored, display: true, animate: true)
+            frameBeforeFill = nil
+        } else {
+            frameBeforeFill = frame
+            setFrame(visible, display: true, animate: true)
+        }
+    }
+
+    /// Fills the screen (no toggle), used when opening a session this way.
+    func fillScreen() {
+        guard !styleMask.contains(.fullScreen), !fillsScreen, let visible = screen?.visibleFrame else { return }
+        frameBeforeFill = frame
+        setFrame(visible, display: true, animate: true)
     }
 
     /// True for the title bar / toolbar strip, but not over its buttons.
