@@ -32,7 +32,10 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       noted and notified; Overview cards and `relay usage`; Continue on
       Another Account (default login without CLAUDE_CONFIG_DIR); verified
       against real records (3.8M tokens, 67 % matched the file)
-- [ ] 6. Phone notifications (ntfy, opt-in)
+- [x] 6. Phone notifications (0.6.2): ntfy, off by default; topic URL in the
+      Keychain (https, or http to this Mac only); short title + session name,
+      never code or output; quiet hours; only-when-away (idle ≥ 5 min); Send
+      Test; verified against a local listener (no command text leaked)
 
 ## 0.7.0: safety and automation
 - [ ] 7. Secret scanning
@@ -45,7 +48,16 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       and images on a terminal pastes their quoted paths; moving a session
       to a folder takes the sessions it opened along
 
+- [x] 0.6.2: notifications never showed: macOS refuses notification
+      permission to self-signed apps ("not allowed for this application").
+      Fallback to system script notifications; Settings ▸ Notifications shows
+      the permission and sends a test; bundle.sh signs with an Apple
+      Development / Developer ID certificate when the Mac has one.
+
 ## Open decisions for the maintainer
+- Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
+  your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are
+  signed and Relay's own notifications (clickable, named Relay) work.
 - Install Relay's hooks into the real Claude Code and Codex settings
   (`relay hooks install claude|codex --write`): needed for exact status,
   full replies, per-action permissions, collision tracking.

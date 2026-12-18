@@ -1152,3 +1152,35 @@ import Testing
         #expect(UsageReader.limitMessage(in: "all tests passed\n$ ") == nil)
     }
 }
+
+@Suite struct PhoneTests {
+    @Test func onlySafeTopics() {
+        #expect(PhoneNotifications.validTopic("https://ntfy.sh/relay-abc123") != nil)
+        #expect(PhoneNotifications.validTopic("http://127.0.0.1:8080/relay") != nil)
+        #expect(PhoneNotifications.validTopic("http://ntfy.sh/relay") == nil, "no plain http over the network")
+        #expect(PhoneNotifications.validTopic("https://ntfy.sh/") == nil, "needs a topic")
+        #expect(PhoneNotifications.validTopic("file:///etc/passwd") == nil)
+        #expect(PhoneNotifications.validTopic("not a url") == nil)
+    }
+
+    @Test func messagesAreShortAndPlain() throws {
+        let topic = try #require(PhoneNotifications.validTopic("https://ntfy.sh/t-123"))
+        let r = PhoneNotifications.request(topic: topic, title: "Claude Code: approve `rm -rf build`?\nline two " + String(repeating: "x", count: 200),
+                                           session: "api work", urgent: true)
+        #expect(r.httpMethod == "POST")
+        let title = try #require(r.value(forHTTPHeaderField: "Title"))
+        #expect(title.count <= 80 && !title.contains("`") && !title.contains("\n"))
+        #expect(r.value(forHTTPHeaderField: "Priority") == "high")
+        #expect(String(decoding: r.httpBody ?? Data(), as: UTF8.self) == "Relay · api work")
+    }
+
+    @Test func quietHours() {
+        var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "UTC")!
+        func at(_ h: Int) -> Date { c.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: h))! }
+        let night = QuietHours(start: 22, end: 7)
+        #expect(night.contains(at(23), calendar: c) && night.contains(at(3), calendar: c) && !night.contains(at(12), calendar: c))
+        let lunch = QuietHours(start: 13, end: 14)
+        #expect(lunch.contains(at(13), calendar: c) && !lunch.contains(at(14), calendar: c))
+        #expect(!QuietHours(start: 5, end: 5).contains(at(5), calendar: c))
+    }
+}

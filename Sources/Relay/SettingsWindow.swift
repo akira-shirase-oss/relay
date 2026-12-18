@@ -10,7 +10,7 @@ final class SettingsWindow {
 
     func show(store: SessionStore) {
         if let window { window.makeKeyAndOrderFront(nil); return }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 720),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Relay Settings"
         window.appearance = NSAppearance(named: .darkAqua)
@@ -42,6 +42,10 @@ private struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } header: { Text("Agent Permissions") }
 
+            NotificationSection()
+
+            PhoneSection()
+
             Section {
                 Toggle("Restore sessions at launch", isOn: Binding(get: { store.restoreEnabled }, set: { store.restoreEnabled = $0 }))
                 Toggle("Resume agent conversations", isOn: Binding(get: { store.resumeAgents }, set: { store.resumeAgents = $0 }))
@@ -50,7 +54,7 @@ private struct SettingsView: View {
             } header: { Text("General") }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 520)
+        .frame(width: 560, height: 720)
     }
 
     private var explanation: String {
@@ -80,5 +84,83 @@ private struct SettingsView: View {
                 store.permissionMode = .fullAutonomy
             }
         })
+    }
+}
+
+/// Settings ▸ Phone notifications (ntfy), off until set up.
+private struct PhoneSection: View {
+    @State private var enabled = PhoneSender.shared.enabled
+    @State private var topic = PhoneSender.shared.topic ?? ""
+    @State private var away = PhoneSender.shared.onlyWhenAway
+    @State private var quiet = PhoneSender.shared.quietHours != nil
+    @State private var quietStart = PhoneSender.shared.quietHours?.start ?? 22
+    @State private var quietEnd = PhoneSender.shared.quietHours?.end ?? 7
+    @State private var status = ""
+
+    var body: some View {
+        Section {
+            Toggle("Send to my phone", isOn: $enabled)
+                .onChange(of: enabled) { _, v in PhoneSender.shared.enabled = v }
+            TextField("ntfy topic URL", text: $topic, prompt: Text("https://ntfy.sh/your-long-random-topic"))
+                .onSubmit(saveTopic)
+                .onChange(of: topic) { _, _ in saveTopic() }
+            Toggle("Only when I'm away (Mac idle 5+ minutes)", isOn: $away)
+                .onChange(of: away) { _, v in PhoneSender.shared.onlyWhenAway = v }
+            HStack {
+                Toggle("Quiet hours", isOn: $quiet)
+                Picker("", selection: $quietStart) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }
+                    .labelsHidden().frame(width: 90).disabled(!quiet)
+                Text("to")
+                Picker("", selection: $quietEnd) { ForEach(0..<24, id: \.self) { Text(String(format: "%02d:00", $0)).tag($0) } }
+                    .labelsHidden().frame(width: 90).disabled(!quiet)
+            }
+            .onChange(of: quiet) { _, _ in saveQuiet() }
+            .onChange(of: quietStart) { _, _ in saveQuiet() }
+            .onChange(of: quietEnd) { _, _ in saveQuiet() }
+            HStack {
+                Button("Send Test") { PhoneSender.shared.sendTest { status = $0 } }
+                    .disabled(PhoneNotifications.validTopic(topic) == nil)
+                Text(status).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            Text("Install the ntfy app on your phone and subscribe to a long, random topic: anyone who knows it can read the messages. Relay sends only a short title and the session name, never code or output. The topic is kept in your Keychain.")
+                .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        } header: { Text("Phone Notifications") }
+    }
+
+    private func saveTopic() {
+        let valid = PhoneNotifications.validTopic(topic)
+        PhoneSender.shared.topic = valid == nil ? nil : topic.trimmingCharacters(in: .whitespaces)
+        status = topic.isEmpty || valid != nil ? "" : "Use an https URL (or http to this Mac)."
+    }
+
+    private func saveQuiet() {
+        PhoneSender.shared.quietHours = quiet ? QuietHours(start: quietStart, end: quietEnd) : nil
+    }
+}
+
+/// Settings ▸ Notifications: is Relay allowed to show them, and a test.
+private struct NotificationSection: View {
+    @State private var status = "Checking…"
+
+    var body: some View {
+        Section {
+            HStack {
+                Text("Permission")
+                Spacer()
+                Text(status).foregroundStyle(status == "Allowed" ? .green : .orange)
+            }
+            HStack {
+                Button("Send Test Notification") {
+                    Notifier.shared.sendTest()
+                    Task { try? await Task.sleep(for: .seconds(1)); status = await Notifier.shared.permissionStatus() }
+                }
+                Button("Open Notification Settings") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension")!)
+                }
+            }
+            Text("Relay notifies you when an agent needs you or finishes while you are in another session or app (not for the session you are looking at). Focus modes can hide them.")
+                .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        } header: { Text("Notifications") }
+        .task { status = await Notifier.shared.permissionStatus() }
     }
 }

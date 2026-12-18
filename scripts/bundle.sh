@@ -52,8 +52,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc signature: enough to run locally and to post notifications.
-codesign --force --deep --sign - "$APP" >/dev/null
+# Sign with an Apple Development (or Developer ID) certificate when this Mac
+# has one: macOS only allows notifications for signed apps. Otherwise ad-hoc.
+IDENTITY="${RELAY_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p;s/.*"\(Apple Development:[^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$IDENTITY" ]; then
+  codesign --force --deep --options runtime --sign "$IDENTITY" "$APP" >/dev/null
+  echo "Signed with: $IDENTITY"
+else
+  codesign --force --deep --sign - "$APP" >/dev/null
+  echo "Signed ad-hoc (no Apple Development certificate: macOS will refuse Relay's own notifications; a fallback is used)"
+fi
 echo "Built $APP ($(du -sh "$APP" | cut -f1))"
 
 for arg in "$@"; do

@@ -1,4 +1,5 @@
 import AppKit
+import UserNotifications
 import RelayCore
 
 @MainActor
@@ -9,12 +10,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var hotKey: GlobalHotKey?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Diagnostics: ask for notification permission, record the answer,
+        // post one test notification, quit (no sessions, nothing else).
+        if let probe = ProcessInfo.processInfo.environment["RELAY_NOTIFY_PROBE"] {
+            let center = UNUserNotificationCenter.current()
+            center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+                center.getNotificationSettings { settings in
+                    let line = "granted=\(granted) error=\(String(describing: error)) status=\(settings.authorizationStatus.rawValue) alert=\(settings.alertSetting.rawValue)\n"
+                    try? line.write(toFile: probe, atomically: true, encoding: .utf8)
+                    let content = UNMutableNotificationContent()
+                    content.title = "Relay notification check"
+                    content.body = "If you can see this, Relay's notifications work."
+                    center.add(UNNotificationRequest(identifier: "relay-probe", content: content, trigger: nil)) { addError in
+                        try? (line + "add error=\(String(describing: addError))\n").write(toFile: probe, atomically: true, encoding: .utf8)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
+                    }
+                }
+            }
+            return
+        }
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = buildMenu()
         AppEnvironment.shared.discoverLoginPath()
         Updater.shared.schedule()
         Updater.shared.autoInstallForTesting(store: store)
         Notifier.shared.setUp()
+        Notifier.shared.sessionTitle = { [weak self] id in
+            id.flatMap { id in self?.store.sessions.first { $0.id == id }?.title }
+        }
         Notifier.shared.onOpenSession = { [weak self] id in
             self?.store.select(id)
             self?.windowController.window?.makeKeyAndOrderFront(nil)
