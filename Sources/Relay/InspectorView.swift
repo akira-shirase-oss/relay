@@ -1,0 +1,351 @@
+import AppKit
+import SwiftUI
+import RelayCore
+
+/// Git state for the focused pane's directory, refreshed on demand.
+@MainActor
+@Observable
+final class ChangesModel {
+    private(set) var repositoryRoot: String?
+    private(set) var branch: String?
+    private(set) var changes: [FileChange] = []
+    private(set) var error: String?
+    private(set) var isLoading = false
+    private(set) var directory: String?
+    private var task: Task<Void, Never>?
+    private let git = Git()
+
+    func refresh(directory: String?) {
+        self.directory = directory
+        task?.cancel()
+        guard let directory else {
+            repositoryRoot = nil; changes = []; error = nil
+            return
+        }
+        isLoading = true
+        task = Task { [git] in
+            // Coalesce bursts (several commands finishing at once).
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let root = await git.repositoryRoot(for: directory)
+            var branch: String?
+            var changes: [FileChange] = []
+            var failure: String?
+            if let root {
+                branch = await git.branch(in: root)
+                do { changes = try await git.changes(in: root) } catch { failure = "\(error)" }
+            }
+            guard !Task.isCancelled else { return }
+            self.repositoryRoot = root
+            self.branch = branch
+            self.changes = changes
+            self.error = failure
+            self.isLoading = false
+        }
+    }
+
+    func diff(for file: FileChange) async -> String {
+        guard let root = repositoryRoot else { return "" }
+        do { return try await git.diff(file: file, in: root) } catch { return "\(error)" }
+    }
+}
+
+struct InspectorView: View {
+    enum Tab: String, CaseIterable { case blocks = "Blocks", changes = "Changes" }
+
+    @Bindable var store: SessionStore
+    var changes: ChangesModel
+    @State private var tab: Tab = .blocks
+    @State private var openDiff: FileChange?
+
+    private var pane: Pane? { store.selected?.focusedPane }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $tab) {
+                ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(10)
+            Divider()
+            switch tab {
+            case .blocks: blocks
+            case .changes: changesList
+            }
+        }
+        .frame(minWidth: 240)
+        .onChange(of: tab) { _, newTab in
+            if newTab == .changes { changes.refresh(directory: pane?.directory) }
+        }
+        .sheet(item: $openDiff) { file in
+            DiffSheet(file: file, model: changes) { openDiff = nil }
+        }
+    }
+
+    // MARK: Blocks
+
+    @ViewBuilder private var blocks: some View {
+        let list = (pane?.blocks ?? []).reversed()
+        if list.isEmpty {
+            empty("No commands yet",
+                  detail: "Commands you run in this pane appear here with their exit status and duration.")
+        } else {
+            List(Array(list)) { block in
+                BlockRow(block: block,
+                         rerun: { pane?.send(command: block.command); focusTerminal() },
+                         copy: { copy(block.command) })
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+        }
+    }
+
+    // MARK: Changes
+
+    @ViewBuilder private var changesList: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                Text(changes.branch ?? (changes.repositoryRoot == nil ? "No repository" : "—"))
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+                Spacer()
+                if changes.isLoading { ProgressView().controlSize(.small) }
+                Button {
+                    changes.refresh(directory: pane?.directory)
+                } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.borderless)
+                .help("Refresh")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+            if let error = changes.error {
+                empty("Could not read changes", detail: error)
+            } else if changes.repositoryRoot == nil {
+                empty("Not a git repository", detail: pane?.directory.map(ActivityTracker.shortPath) ?? "")
+            } else if changes.changes.isEmpty {
+                empty("No changes", detail: "The working tree matches HEAD.")
+            } else {
+                List(changes.changes) { file in
+                    Button { openDiff = file } label: { FileRow(file: file) }
+                        .buttonStyle(.plain)
+                }
+                .listStyle(.plain)
+                .scrollContentBackground(.hidden)
+                totals
+            }
+        }
+    }
+
+    private var totals: some View {
+        let added = changes.changes.reduce(0) { $0 + $1.added }
+        let removed = changes.changes.reduce(0) { $0 + $1.removed }
+        return HStack {
+            Text("\(changes.changes.count) files")
+            Spacer()
+            Text("+\(added)").foregroundStyle(DiffColors.added)
+            Text("−\(removed)").foregroundStyle(DiffColors.removed)
+        }
+        .font(.system(size: 11, design: .monospaced))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func empty(_ title: String, detail: String) -> some View {
+        VStack(spacing: 6) {
+            Text(title).font(.system(size: 13, weight: .medium))
+            Text(detail)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    private func focusTerminal() {
+        if let pane { pane.terminal.window?.makeFirstResponder(pane.terminal) }
+    }
+}
+
+private struct BlockRow: View {
+    let block: CommandBlock
+    let rerun: () -> Void
+    let copy: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            status.frame(width: 14)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(block.command.isEmpty ? "(command)" : block.command)
+                    .font(.system(size: 12, design: .monospaced))
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                HStack(spacing: 6) {
+                    if let agent = block.agent { Text(agent.name) }
+                    Text(timing)
+                    if let dir = block.directory { Text(ActivityTracker.shortPath(dir)).lineLimit(1).truncationMode(.head) }
+                }
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if hovering {
+                HStack(spacing: 2) {
+                    Button(action: copy) { Image(systemName: "doc.on.doc") }.help("Copy command")
+                    Button(action: rerun) { Image(systemName: "arrow.uturn.forward") }.help("Run again")
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 11))
+            }
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder private var status: some View {
+        if block.isRunning {
+            Image(systemName: "circle.lefthalf.filled").foregroundStyle(.secondary)
+        } else if let code = block.exitCode, code != 0 {
+            Text("\(code)")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(DiffColors.removed)
+        } else {
+            Image(systemName: "checkmark").foregroundStyle(DiffColors.added)
+        }
+    }
+
+    private var timing: String {
+        guard let duration = block.duration else { return "running" }
+        if duration < 1 { return String(format: "%.0f ms", duration * 1000) }
+        if duration < 60 { return String(format: "%.1f s", duration) }
+        let minutes = Int(duration) / 60, seconds = Int(duration) % 60
+        return minutes < 60 ? "\(minutes)m \(seconds)s" : "\(minutes / 60)h \(minutes % 60)m"
+    }
+}
+
+private struct FileRow: View {
+    let file: FileChange
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(letter)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundStyle(color)
+                .frame(width: 12)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(URL(fileURLWithPath: file.path).lastPathComponent).font(.system(size: 12)).lineLimit(1)
+                let folder = (file.path as NSString).deletingLastPathComponent
+                if !folder.isEmpty {
+                    Text(folder).font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.head)
+                }
+            }
+            Spacer(minLength: 4)
+            if file.kind != .untracked && file.kind != .binary {
+                HStack(spacing: 4) {
+                    Text("+\(file.added)").foregroundStyle(DiffColors.added)
+                    Text("−\(file.removed)").foregroundStyle(DiffColors.removed)
+                }
+                .font(.system(size: 10.5, design: .monospaced))
+            }
+        }
+        .padding(.vertical, 2)
+        .contentShape(Rectangle())
+    }
+
+    private var letter: String {
+        switch file.kind {
+        case .modified: "M"
+        case .added: "A"
+        case .deleted: "D"
+        case .untracked: "U"
+        case .binary: "B"
+        }
+    }
+
+    private var color: Color {
+        switch file.kind {
+        case .added, .untracked: DiffColors.added
+        case .deleted: DiffColors.removed
+        default: .secondary
+        }
+    }
+}
+
+enum DiffColors {
+    static let added = Color(red: 0.50, green: 0.82, blue: 0.54)
+    static let removed = Color(red: 0.94, green: 0.44, blue: 0.42)
+    static let hunk = Color(nsColor: Theme.accent)
+}
+
+/// A read-only, coloured diff for one file.
+private struct DiffSheet: View {
+    let file: FileChange
+    let model: ChangesModel
+    let close: () -> Void
+    @State private var text: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(file.path).font(.system(size: 12, weight: .medium, design: .monospaced)).lineLimit(1)
+                Spacer()
+                Button("Done", action: close).keyboardShortcut(.cancelAction)
+            }
+            .padding(12)
+            Divider()
+            ScrollView([.vertical, .horizontal]) {
+                if let text {
+                    Text(Self.colour(text))
+                        .font(.system(size: 12, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                } else {
+                    ProgressView().padding(40)
+                }
+            }
+            .background(Color(nsColor: Theme.background))
+        }
+        .frame(minWidth: 640, idealWidth: 820, minHeight: 420, idealHeight: 620)
+        .task { text = await model.diff(for: file) }
+    }
+
+    /// Colours a unified diff. Very large diffs are cut to stay responsive.
+    static func colour(_ diff: String) -> AttributedString {
+        let limit = 4000
+        var result = AttributedString()
+        let lines = diff.split(separator: "\n", omittingEmptySubsequences: false)
+        for line in lines.prefix(limit) {
+            var part = AttributedString(String(line) + "\n")
+            if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("diff ") || line.hasPrefix("index ") {
+                part.foregroundColor = .secondary
+            } else if line.hasPrefix("+") {
+                part.foregroundColor = DiffColors.added
+            } else if line.hasPrefix("-") {
+                part.foregroundColor = DiffColors.removed
+            } else if line.hasPrefix("@@") {
+                part.foregroundColor = DiffColors.hunk
+            }
+            result += part
+        }
+        if lines.count > limit {
+            var note = AttributedString("\n… \(lines.count - limit) more lines not shown\n")
+            note.foregroundColor = .secondary
+            result += note
+        }
+        return result
+    }
+}

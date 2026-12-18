@@ -1,0 +1,42 @@
+# Relay: agent instructions
+
+Relay is a native macOS terminal (Swift 6, AppKit + SwiftUI, SwiftTerm) for
+running command-line coding agents. Read `README.md` first.
+
+## Rules
+
+- **Light first.** No Electron/web views, no built-in AI, no accounts, no
+  telemetry, no network calls. New dependencies need a strong reason.
+- **Budgets** (check after UI changes): release app under 15 MB; launch under
+  200 ms; idle physical footprint (one session) under 75 MB (69 MB measured
+  at v0.1.0; Metal rendering costs ~14 MB over Core Text), measured with
+  `footprint -p <pid>`; no per-output-batch work beyond `OutputClock.touch()`.
+- **Logic goes in `RelayCore`** with tests; `Sources/Relay` stays thin glue.
+  The activity rules live in `ActivityTracker` and are driven by explicit
+  timestamps; never read the clock inside it.
+- **Terminal output is untrusted.** Clean text from programs (titles,
+  notifications, status) before showing it outside the grid
+  (`PaneDelegate.clean`).
+- **Shell integration never edits user dotfiles.** It works through
+  `ZDOTDIR` injection only, and must tolerate prompt themes that emit their
+  own OSC 133 marks (powerlevel10k does).
+- Swift 6 language mode; keep the build free of warnings in our sources.
+- Light animations only: no infinite or decorative animation.
+
+## Verify
+
+```sh
+swift test
+scripts/bundle.sh
+RELAY_SNAPSHOT_DIR=/tmp/relay-snaps build/Relay.app/Contents/MacOS/Relay
+```
+
+The last command runs a scripted tour (shell, pretend agent, split,
+inspector, launcher), writes a PNG of the window plus each pane's screen text
+per step into the folder, then quits. Terminal text is drawn with Metal, so it
+is in the `.txt` files, not the PNGs. Notifications are off in this mode.
+
+## Git
+
+Remote: `git@github-learning:akira-shirase-oss/relay.git` (the SSH alias sets
+the akira-shirase-oss identity). Never push with the default `gh` login.

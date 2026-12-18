@@ -1,0 +1,184 @@
+import Foundation
+
+/// One changed file in a working tree.
+public struct FileChange: Equatable, Sendable, Identifiable {
+    public enum Kind: Equatable, Sendable { case modified, added, deleted, untracked, binary }
+    public let path: String
+    public let added: Int
+    public let removed: Int
+    public let kind: Kind
+    public var id: String { path }
+}
+
+public struct GitError: Error, CustomStringConvertible, Sendable {
+    public let message: String
+    public var description: String { message }
+}
+
+/// A thin, testable wrapper over the `git` command line.
+public struct Git: Sendable {
+    public var executable: String
+
+    public init(executable: String = "/usr/bin/git") {
+        self.executable = executable
+    }
+
+    /// Runs git and returns stdout. Throws with stderr when git fails.
+    public func run(_ arguments: [String], in directory: String,
+                    allowedExitCodes: Set<Int32> = [0]) async throws -> String {
+        let executable = self.executable
+        return try await withCheckedThrowingContinuation { continuation in
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = ["-C", directory] + arguments
+            var environment = ProcessInfo.processInfo.environment
+            environment["GIT_TERMINAL_PROMPT"] = "0"
+            environment["GIT_OPTIONAL_LOCKS"] = "0" // never take index.lock for reads
+            process.environment = environment
+            let out = Pipe(), err = Pipe()
+            process.standardOutput = out
+            process.standardError = err
+            process.standardInput = FileHandle.nullDevice
+            // Read both pipes concurrently so a large diff cannot fill a pipe
+            // buffer and deadlock the child.
+            let group = DispatchGroup()
+            nonisolated(unsafe) var outData = Data(), errData = Data()
+            group.enter()
+            DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+            group.enter()
+            DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+            process.terminationHandler = { process in
+                group.notify(queue: .global()) {
+                    if allowedExitCodes.contains(process.terminationStatus) {
+                        continuation.resume(returning: String(decoding: outData, as: UTF8.self))
+                    } else {
+                        let message = String(decoding: errData, as: UTF8.self)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        continuation.resume(throwing: GitError(message: message.isEmpty
+                            ? "git \(arguments.first ?? "") failed (\(process.terminationStatus))" : message))
+                    }
+                }
+            }
+            do {
+                try process.run()
+            } catch {
+                try? out.fileHandleForWriting.close()
+                try? err.fileHandleForWriting.close()
+                continuation.resume(throwing: GitError(message: "Could not run git: \(error.localizedDescription)"))
+            }
+        }
+    }
+
+    /// The top of the repository containing `directory`, or nil if none.
+    public func repositoryRoot(for directory: String) async -> String? {
+        let root = try? await run(["rev-parse", "--show-toplevel"], in: directory)
+        return root?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    /// The current branch name, or a short commit id when detached.
+    public func branch(in directory: String) async -> String? {
+        if let name = try? await run(["symbolic-ref", "--quiet", "--short", "HEAD"], in: directory)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            return name
+        }
+        return try? await run(["rev-parse", "--short", "HEAD"], in: directory)
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+    }
+
+    /// Uncommitted changes against HEAD, plus untracked files.
+    public func changes(in directory: String) async throws -> [FileChange] {
+        let hasHead = (try? await run(["rev-parse", "--verify", "--quiet", "HEAD"], in: directory)) != nil
+        var result: [FileChange] = []
+        if hasHead {
+            let numstat = try await run(["diff", "--numstat", "-z", "--no-renames", "HEAD"], in: directory)
+            let status = try await run(["diff", "--name-status", "-z", "--no-renames", "HEAD"], in: directory)
+            result = Self.parse(numstatZ: numstat, nameStatusZ: status)
+        }
+        let untracked = try await run(["ls-files", "--others", "--exclude-standard", "-z"], in: directory)
+        for path in untracked.split(separator: "\0") where !path.isEmpty {
+            result.append(FileChange(path: String(path), added: 0, removed: 0, kind: .untracked))
+        }
+        return result
+    }
+
+    /// The patch for one file (untracked files are shown as all-added).
+    public func diff(file: FileChange, in directory: String) async throws -> String {
+        if file.kind == .untracked {
+            // `git diff --no-index` exits 1 when the files differ, which is
+            // always the case here.
+            return try await run(["diff", "--no-color", "--no-index", "--", "/dev/null", file.path],
+                                 in: directory, allowedExitCodes: [0, 1])
+        }
+        return try await run(["diff", "--no-color", "HEAD", "--", file.path], in: directory)
+    }
+
+    /// Creates `<parent>/<repo>.worktrees/<name>` on a new branch `relay/<name>`
+    /// from the current HEAD, and returns its path.
+    public func createWorktree(repositoryRoot root: String, name: String) async throws -> String {
+        let slug = Self.slug(name)
+        guard !slug.isEmpty else { throw GitError(message: "The worktree name is empty.") }
+        let path = Self.worktreePath(repositoryRoot: root, slug: slug)
+        if FileManager.default.fileExists(atPath: path) {
+            throw GitError(message: "\(path) already exists.")
+        }
+        _ = try await run(["worktree", "add", "-b", "relay/\(slug)", path, "HEAD"], in: root)
+        return path
+    }
+
+    public static func worktreePath(repositoryRoot root: String, slug: String) -> String {
+        let url = URL(fileURLWithPath: root)
+        let repoName = url.lastPathComponent
+        return url.deletingLastPathComponent()
+            .appendingPathComponent("\(repoName).worktrees")
+            .appendingPathComponent(slug).path
+    }
+
+    /// Lower-case letters, digits and single dashes; at most 40 characters.
+    public static func slug(_ text: String) -> String {
+        var out = ""
+        for scalar in text.lowercased().unicodeScalars {
+            if scalar.isASCII, CharacterSet.alphanumerics.contains(scalar) {
+                out.unicodeScalars.append(scalar)
+            } else if !out.isEmpty, !out.hasSuffix("-") {
+                out.append("-")
+            }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return String(out.prefix(40)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+    }
+
+    /// Parses `git diff --numstat -z` and `--name-status -z` (no renames).
+    static func parse(numstatZ: String, nameStatusZ: String) -> [FileChange] {
+        // name-status -z: STATUS \0 PATH \0 ...
+        var kinds: [String: FileChange.Kind] = [:]
+        let statusFields = nameStatusZ.split(separator: "\0", omittingEmptySubsequences: false)
+        var i = 0
+        while i + 1 < statusFields.count {
+            let code = statusFields[i], path = String(statusFields[i + 1])
+            switch code.first {
+            case "A": kinds[path] = .added
+            case "D": kinds[path] = .deleted
+            default: kinds[path] = .modified
+            }
+            i += 2
+        }
+        // numstat -z: "ADDED\tREMOVED\tPATH" \0 ...
+        var result: [FileChange] = []
+        for record in numstatZ.split(separator: "\0") where !record.isEmpty {
+            let parts = record.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3 else { continue }
+            let path = String(parts[2])
+            if parts[0] == "-" {
+                result.append(FileChange(path: path, added: 0, removed: 0, kind: .binary))
+            } else {
+                result.append(FileChange(path: path, added: Int(parts[0]) ?? 0, removed: Int(parts[1]) ?? 0,
+                                         kind: kinds[path] ?? .modified))
+            }
+        }
+        return result
+    }
+}
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

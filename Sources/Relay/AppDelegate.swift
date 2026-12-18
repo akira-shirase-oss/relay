@@ -1,0 +1,172 @@
+import AppKit
+import RelayCore
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    private let store = SessionStore()
+    private var windowController: MainWindowController!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        NSApp.mainMenu = buildMenu()
+        AppEnvironment.shared.discoverLoginPath()
+        Notifier.shared.setUp()
+        Notifier.shared.onOpenSession = { [weak self] id in
+            self?.store.select(id)
+            self?.windowController.window?.makeKeyAndOrderFront(nil)
+        }
+
+        windowController = MainWindowController(store: store)
+        windowController.showWindow(nil)
+        // An optional directory argument opens the first session there.
+        let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+        store.newSession(in: args.first.map { ($0 as NSString).expandingTildeInPath })
+        NSApp.activate()
+        DebugSnapshots.runIfRequested(store: store, window: windowController)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let running = store.runningCount
+        guard running > 0 else { return .terminateNow }
+        let alert = NSAlert()
+        alert.messageText = running == 1 ? "A session is still running." : "\(running) sessions are still running."
+        alert.informativeText = "Quitting stops every program running in Relay."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for session in store.sessions { for pane in session.panes { pane.terminate() } }
+    }
+
+    // MARK: Menu actions
+
+    @objc func newSession(_ sender: Any?) { store.newSession() }
+    @objc func showLauncher(_ sender: Any?) { windowController.showPalette() }
+    @objc func splitRight(_ sender: Any?) { store.splitFocused(.horizontal) }
+    @objc func splitDown(_ sender: Any?) { store.splitFocused(.vertical) }
+    @objc func closePane(_ sender: Any?) {
+        if let key = NSApp.keyWindow, key !== windowController.window { key.performClose(sender); return }
+        store.closeFocusedPane()
+    }
+    @objc func closeSession(_ sender: Any?) { if let s = store.selected { store.close(s) } }
+    @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
+    @objc func toggleRelaySidebar(_ sender: Any?) { windowController.toggleSidebar() }
+    @objc func biggerFont(_ sender: Any?) { store.fontSize = min(store.fontSize + 1, Theme.maximumFontSize) }
+    @objc func smallerFont(_ sender: Any?) { store.fontSize = max(store.fontSize - 1, Theme.minimumFontSize) }
+    @objc func resetFont(_ sender: Any?) { store.fontSize = Theme.defaultFontSize }
+    @objc func nextSession(_ sender: Any?) { store.selectOffset(1) }
+    @objc func previousSession(_ sender: Any?) { store.selectOffset(-1) }
+    @objc func jumpToAttention(_ sender: Any?) { store.selectNextNeedingAttention() }
+    @objc func selectSessionByNumber(_ sender: NSMenuItem) { store.select(index: sender.tag) }
+    @objc func previousPrompt(_ sender: Any?) { windowController.scrollToPrompt(next: false) }
+    @objc func nextPrompt(_ sender: Any?) { windowController.scrollToPrompt(next: true) }
+    @objc func clearScrollback(_ sender: Any?) {
+        guard let pane = store.selected?.focusedPane else { return }
+        pane.terminal.clearScrollback()
+        pane.send(command: "clear")
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(closeSession(_:)), #selector(splitRight(_:)), #selector(splitDown(_:)),
+             #selector(previousPrompt(_:)), #selector(nextPrompt(_:)), #selector(clearScrollback(_:)):
+            return store.selected != nil
+        case #selector(nextSession(_:)), #selector(previousSession(_:)):
+            return store.sessions.count > 1
+        case #selector(selectSessionByNumber(_:)):
+            return item.tag < store.sessions.count
+        case #selector(jumpToAttention(_:)):
+            return store.sessions.contains { $0.needsAttention || $0.activity.priority == 4 }
+        default:
+            return true
+        }
+    }
+
+    // MARK: Menu
+
+    private func buildMenu() -> NSMenu {
+        let main = NSMenu()
+
+        let app = submenu(main, "Relay")
+        app.addItem(withTitle: "About Relay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        let services = NSMenu()
+        app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
+        NSApp.servicesMenu = services
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide Relay", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        item(app, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
+        app.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        app.addItem(.separator())
+        app.addItem(withTitle: "Quit Relay", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let shell = submenu(main, "Shell")
+        item(shell, "New Session", #selector(newSession(_:)), "t")
+        item(shell, "Start Agent or Run…", #selector(showLauncher(_:)), "k")
+        shell.addItem(.separator())
+        item(shell, "Split Right", #selector(splitRight(_:)), "d")
+        item(shell, "Split Down", #selector(splitDown(_:)), "d", [.command, .shift])
+        shell.addItem(.separator())
+        item(shell, "Close Pane", #selector(closePane(_:)), "w")
+        item(shell, "Close Session", #selector(closeSession(_:)), "w", [.command, .shift])
+
+        let edit = submenu(main, "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        item(edit, "Redo", Selector(("redo:")), "z", [.command, .shift])
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        let find = edit.addItem(withTitle: "Find…", action: #selector(NSTextView.performFindPanelAction(_:)), keyEquivalent: "f")
+        find.tag = Int(NSFindPanelAction.showFindPanel.rawValue)
+        edit.addItem(.separator())
+        item(edit, "Clear Scrollback", #selector(clearScrollback(_:)), "k", [.command, .shift])
+
+        let view = submenu(main, "View")
+        item(view, "Toggle Sidebar", #selector(toggleRelaySidebar(_:)), "s", [.command, .control])
+        item(view, "Toggle Inspector", #selector(toggleInspector(_:)), "i")
+        view.addItem(.separator())
+        item(view, "Bigger", #selector(biggerFont(_:)), "=")
+        item(view, "Bigger", #selector(biggerFont(_:)), "+").isHidden = true
+        item(view, "Smaller", #selector(smallerFont(_:)), "-")
+        item(view, "Actual Size", #selector(resetFont(_:)), "0")
+        view.addItem(.separator())
+        item(view, "Previous Prompt", #selector(previousPrompt(_:)), String(UnicodeScalar(NSUpArrowFunctionKey)!))
+        item(view, "Next Prompt", #selector(nextPrompt(_:)), String(UnicodeScalar(NSDownArrowFunctionKey)!))
+        view.addItem(.separator())
+        item(view, "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control])
+
+        let window = submenu(main, "Window")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        item(window, "Jump to Session That Needs You", #selector(jumpToAttention(_:)), "j")
+        item(window, "Next Session", #selector(nextSession(_:)), "]", [.command, .shift])
+        item(window, "Previous Session", #selector(previousSession(_:)), "[", [.command, .shift])
+        for i in 0..<9 {
+            item(window, "Session \(i + 1)", #selector(selectSessionByNumber(_:)), "\(i + 1)").tag = i
+        }
+        NSApp.windowsMenu = window
+        return main
+    }
+
+    private func submenu(_ main: NSMenu, _ title: String) -> NSMenu {
+        let menu = NSMenu(title: title)
+        main.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = menu
+        return menu
+    }
+
+    @discardableResult
+    private func item(_ menu: NSMenu, _ title: String, _ action: Selector, _ key: String,
+                      _ modifiers: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+        item.keyEquivalentModifierMask = modifiers
+        return item
+    }
+}

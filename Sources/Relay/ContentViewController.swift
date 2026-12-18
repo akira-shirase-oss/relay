@@ -1,0 +1,97 @@
+import AppKit
+
+/// Shows the selected session's panes. Terminal views are re-parented, never
+/// recreated, so switching sessions keeps scrollback and running programs.
+@MainActor
+final class ContentViewController: NSViewController {
+    private let store: SessionStore
+    private var shownSessionID: Session.ID?
+
+    init(store: SessionStore) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func loadView() {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.backgroundColor = Theme.background.cgColor
+        self.view = view
+    }
+
+    /// Rebuilds the view tree for the selected session.
+    func reload(focus: Bool = true) {
+        view.subviews.forEach { $0.removeFromSuperview() }
+        guard let session = store.selected else { shownSessionID = nil; return }
+        shownSessionID = session.id
+        let content = build(session.root)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            content.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            content.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+        updateDimming()
+        if focus { focusSelectedPane() }
+    }
+
+    func layoutChanged(in session: Session) {
+        if session.id == shownSessionID { reload() } else { updateDimming() }
+    }
+
+    func focusSelectedPane() {
+        guard let pane = store.selected?.focusedPane, let window = view.window else { return }
+        if window.firstResponder !== pane.terminal { window.makeFirstResponder(pane.terminal) }
+    }
+
+    func updateDimming() {
+        guard let session = store.selected else { return }
+        let several = session.panes.count > 1
+        for pane in session.panes {
+            pane.host.isDimmed = several && pane.id != session.focusedPaneID
+        }
+    }
+
+    private func build(_ node: PaneNode) -> NSView {
+        switch node {
+        case .pane(let pane):
+            pane.host.removeFromSuperview()
+            pane.host.translatesAutoresizingMaskIntoConstraints = true
+            pane.host.autoresizingMask = [.width, .height]
+            return pane.host
+        case .split(let axis, let children):
+            let split = EvenSplitView()
+            split.isVertical = axis == .horizontal
+            split.dividerStyle = .thin
+            for child in children {
+                let view = build(child)
+                split.addArrangedSubview(view)
+            }
+            return split
+        }
+    }
+}
+
+/// A split view that shares space evenly the first time it is laid out.
+final class EvenSplitView: NSSplitView {
+    private var didEqualise = false
+
+    override var dividerColor: NSColor { NSColor(white: 1, alpha: 0.08) }
+
+    override func layout() {
+        super.layout()
+        guard !didEqualise, arrangedSubviews.count > 1 else { return }
+        let total = isVertical ? bounds.width : bounds.height
+        guard total > 0 else { return }
+        didEqualise = true
+        let n = CGFloat(arrangedSubviews.count)
+        let each = (total - dividerThickness * (n - 1)) / n
+        for i in 0..<(arrangedSubviews.count - 1) {
+            setPosition(each * CGFloat(i + 1) + dividerThickness * CGFloat(i), ofDividerAt: i)
+        }
+    }
+}
