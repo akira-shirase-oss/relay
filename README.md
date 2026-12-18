@@ -24,6 +24,73 @@ sidebar.
 - **Changes.** The inspector lists the uncommitted changes in the focused
   session's repository, with a coloured diff for each file.
 - **Splits.** ⌘D splits right, ⇧⌘D splits down; the unfocused pane is dimmed.
+  ⇧⌘↩ zooms the focused pane to fill the session and back.
+- **Full screen.** Double-click the title bar, or double-click a session in the
+  sidebar, to put it full screen.
+- **Folders.** Group sessions in sidebar folders. A folder can be linked to a
+  directory (the picker can create one): its ＋ starts sessions there, and its
+  menu starts an agent there. Move sessions between folders from their context
+  menu; deleting a folder keeps its sessions. Folders are kept between launches.
+- **Workflows.** A saved set of sessions (“install, then server, tests and
+  Claude Code”), started again in one step from ⌘K or `relay workflow run`.
+  Each run gets its own folder.
+
+## The `relay` command: agents open sessions you can see
+
+When an agent starts a dev server or a second agent, it normally runs hidden
+inside the agent's own process. With `relay`, the agent opens a real Relay
+session instead: it appears in your sidebar ("↳ from Claude Code"), you can
+watch it, type into it, and it outlives the agent's turn.
+
+```sh
+relay new -t "dev server" -- npm run dev        # background session, prints its id
+relay new --folder api -t tests -- cargo test    # into a sidebar folder
+relay list                                       # number, id, state, title, folder
+relay read 3 -n 40                               # what is on its screen
+relay send 3 "q"                                 # type into it (and press Return)
+relay wait 3 --timeout 600                       # until it finishes; exits with its status
+relay notify "migration needs review"            # mark this session as needing you
+relay close 3                                    # refuses while busy without --force
+relay folder new Backend -d ./api                # folders, linked to a directory
+relay workflow save dev --sessions 1,2,3         # save running sessions as a workflow
+relay workflow run dev                           # start them again
+```
+
+`relay` is on PATH in every Relay session (and in `~/.local/bin` after
+`scripts/bundle.sh --install`). It talks to the app over a Unix socket in
+`~/Library/Application Support/Relay/` that only your user can open; there is
+no URL scheme, so a web page cannot run commands. Run `relay help` and
+`relay workflow help` for details.
+
+### Workflow files
+
+Project workflows live in `<repo>/.relay/workflows/NAME.json` (commit them);
+personal ones in `~/Library/Application Support/Relay/workflows/`. Agents can
+write these files directly:
+
+```json
+{
+  "name": "dev",
+  "description": "Install, then server, tests and an agent",
+  "steps": [
+    { "title": "install", "command": "npm install" },
+    { "title": "server", "command": "npm run dev", "waitForPrevious": true },
+    { "title": "tests", "command": "npm test -- --watch" },
+    { "title": "agent", "command": "claude", "directory": "packages/api", "focus": true }
+  ]
+}
+```
+
+### Telling your agent about it
+
+Add this to your `CLAUDE.md` / `AGENTS.md` so agents use it:
+
+> When running in Relay (`$RELAY_SESSION_ID` is set), start long-running
+> processes (dev servers, watchers, other agents) with
+> `relay new -t "<name>" -- <command>` instead of running them in the
+> background, so I can see them. Use `relay read`, `relay wait` and
+> `relay list` to check on them. Save repeatable setups with
+> `relay workflow save`. Run `relay help` for everything.
 
 ## How Relay knows what an agent is doing
 
@@ -63,8 +130,9 @@ scripts/bundle.sh --install     # also copy it to ~/Applications
 
 | Path | What |
 |---|---|
-| `Sources/RelayCore` | Pure logic, no AppKit: shell marks, agent detection, the activity state machine, git worktrees and diffs, the zsh integration. Unit tested. |
-| `Sources/Relay` | The AppKit/SwiftUI app: window, sidebar, inspector, launcher, panes. |
+| `Sources/RelayCore` | Pure logic, no AppKit: shell marks, agent detection, the activity state machine, git worktrees and diffs, the zsh integration, the control protocol, workflows, folders, CLI parsing. Unit tested. |
+| `Sources/Relay` | The AppKit/SwiftUI app: window, sidebar, inspector, launcher, panes, control socket. |
+| `Sources/RelayCLI` | The `relay` command (installed as `Relay.app/Contents/Helpers/relay`). |
 | `Tests/RelayCoreTests` | Swift Testing suite. |
 | `scripts/bundle.sh` | Builds and ad-hoc signs `Relay.app`. |
 | `scripts/make-icon.swift` | Renders the app icon from `Resources/icon-source.png`. |

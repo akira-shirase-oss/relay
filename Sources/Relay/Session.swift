@@ -55,6 +55,19 @@ final class Session: Identifiable {
     var customTitle: String?
     /// Set when the session was opened in a new git worktree.
     var worktree: String?
+    /// Set when `relay new` opened the session: the title of the session
+    /// that asked (usually an agent), or "relay" when run from outside.
+    var openedBy: String?
+    /// The command the session was opened with (saved into workflows).
+    var launchCommand: String?
+    /// Opened in the background and not looked at yet.
+    var isUnseen = false
+    /// The sidebar folder holding this session, if any.
+    var folderID: Folder.ID?
+    /// A pane shown alone, hiding the rest of the split (⇧⌘↩).
+    var zoomedPaneID: Pane.ID?
+    /// A short, stable id for the `relay` command.
+    var shortID: String { String(id.uuidString.prefix(8)).lowercased() }
 
     @ObservationIgnored var onLayoutChange: (() -> Void)?
 
@@ -71,7 +84,7 @@ final class Session: Identifiable {
         panes.map(\.activity).max { $0.priority < $1.priority } ?? .idle
     }
 
-    var needsAttention: Bool { panes.contains(where: \.needsAttention) }
+    var needsAttention: Bool { isUnseen || panes.contains(where: \.needsAttention) }
 
     var title: String {
         if let customTitle { return customTitle }
@@ -87,6 +100,7 @@ final class Session: Identifiable {
         case .agentWaiting(_, let reason): return reason
         case .running(let command): return command
         default:
+            if let openedBy, isUnseen || focusedPane?.blocks.count ?? 0 <= 1 { return "↳ from \(openedBy)" }
             let path = focusedPane?.directory.map(ActivityTracker.shortPath) ?? ""
             if path != title, !path.isEmpty { return path }
             // The title already shows the folder: show the last command.
@@ -97,6 +111,7 @@ final class Session: Identifiable {
     }
 
     func split(_ axis: PaneNode.Axis, with pane: Pane) {
+        zoomedPaneID = nil
         root = root.inserting(pane, nextTo: focusedPaneID, axis: axis)
         focusedPaneID = pane.id
         onLayoutChange?()
@@ -105,6 +120,7 @@ final class Session: Identifiable {
     /// Removes a pane. Returns false when it was the last one.
     func remove(_ pane: Pane) -> Bool {
         guard let next = root.removing(pane.id) else { return false }
+        if zoomedPaneID == pane.id { zoomedPaneID = nil }
         let order = panes.map(\.id)
         root = next
         if focusedPaneID == pane.id {
@@ -122,14 +138,26 @@ final class Session: Identifiable {
 @MainActor
 @Observable
 final class SessionStore {
+    /// Kept in sidebar order: each folder's sessions, then the rest. Session
+    /// numbers (⌘1…⌘9, `relay` commands) follow this order.
     private(set) var sessions: [Session] = []
+    /// Sidebar folders, saved between launches.
+    var folders: [Folder] = Folders.decode(AppDefaults.shared.data(forKey: "folders")) {
+        didSet {
+            AppDefaults.shared.set(Folders.encode(folders), forKey: "folders")
+            reorder()
+        }
+    }
+
+    /// Where a new session goes in the sidebar.
+    enum FolderChoice: Equatable { case sameAsSelected, none, folder(Folder.ID) }
     private(set) var selectedID: Session.ID?
     var fontSize: CGFloat = {
-        let saved = UserDefaults.standard.double(forKey: "fontSize")
+        let saved = AppDefaults.shared.double(forKey: "fontSize")
         return saved > 0 ? saved : Theme.defaultFontSize
     }() {
         didSet {
-            UserDefaults.standard.set(fontSize, forKey: "fontSize")
+            AppDefaults.shared.set(fontSize, forKey: "fontSize")
             for pane in sessions.flatMap(\.panes) { pane.terminal.font = Theme.terminalFont(size: fontSize) }
         }
     }
@@ -155,11 +183,24 @@ final class SessionStore {
 
     @discardableResult
     func newSession(in directory: String? = nil, command: String? = nil, title: String? = nil,
-                    worktree: String? = nil) -> Session {
+                    worktree: String? = nil, openedBy: String? = nil, select shouldSelect: Bool = true,
+                    folder: FolderChoice = .sameAsSelected) -> Session {
+        let folderID: Folder.ID? = switch folder {
+        case .sameAsSelected: selected?.folderID
+        case .none: nil
+        case .folder(let id): folders.contains { $0.id == id } ? id : nil
+        }
+        // A folder linked to a directory is the default place to start.
+        let folderDirectory = folderID.flatMap { id in folders.first { $0.id == id }?.directory }
+        let directory = directory ?? (folder == .sameAsSelected ? nil : folderDirectory)
         let pane = makePane()
         let session = Session(pane: pane)
         session.customTitle = title
         session.worktree = worktree
+        session.openedBy = openedBy
+        session.isUnseen = !shouldSelect
+        session.launchCommand = command
+        session.folderID = folderID
         session.onLayoutChange = { [weak self, weak session] in
             guard let self, let session else { return }
             self.onLayoutChange?(session)
@@ -167,15 +208,68 @@ final class SessionStore {
         }
         let index = selected.flatMap { s in sessions.firstIndex { $0.id == s.id } }.map { $0 + 1 } ?? sessions.count
         sessions.insert(session, at: index)
-        pane.start(in: directory ?? selected?.focusedPane?.directory, command: command)
+        reorder()
+        pane.start(in: directory ?? selected?.focusedPane?.directory, command: command, sessionID: session.shortID)
         if let directory = directory ?? selected?.focusedPane?.directory { Recents.add(directory) }
-        select(session.id)
+        if shouldSelect { select(session.id) } else { updateBadge() }
         return session
     }
+
+    /// Stable-sorts sessions into sidebar order.
+    private func reorder() {
+        let position = Dictionary(uniqueKeysWithValues: folders.enumerated().map { ($1.id, $0) })
+        let ordered = sessions.enumerated().sorted { a, b in
+            let pa = a.element.folderID.flatMap { position[$0] } ?? folders.count
+            let pb = b.element.folderID.flatMap { position[$0] } ?? folders.count
+            return pa != pb ? pa < pb : a.offset < b.offset
+        }.map(\.element)
+        if ordered.map(\.id) != sessions.map(\.id) { sessions = ordered }
+    }
+
+    // MARK: Folders
+
+    @discardableResult
+    func createFolder(name: String?, directory: String?) -> Folder {
+        let folder = Folder(name: Folders.newName(requested: name, directory: directory, existing: folders),
+                            directory: directory)
+        folders.append(folder)
+        return folder
+    }
+
+    func renameFolder(_ id: Folder.ID, to name: String) {
+        let clean = Folders.cleanName(name)
+        guard !clean.isEmpty, let i = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[i].name = clean
+    }
+
+    func setDirectory(_ directory: String?, for id: Folder.ID) {
+        guard let i = folders.firstIndex(where: { $0.id == id }) else { return }
+        folders[i].directory = directory
+    }
+
+    func setExpanded(_ expanded: Bool, for id: Folder.ID) {
+        guard let i = folders.firstIndex(where: { $0.id == id }), folders[i].isExpanded != expanded else { return }
+        folders[i].isExpanded = expanded
+    }
+
+    /// Deletes a folder. Its sessions stay open, outside any folder.
+    func deleteFolder(_ id: Folder.ID) {
+        for session in sessions where session.folderID == id { session.folderID = nil }
+        folders.removeAll { $0.id == id }
+    }
+
+    func move(_ session: Session, to folderID: Folder.ID?) {
+        session.folderID = folderID
+        if let folderID { setExpanded(true, for: folderID) }
+        reorder()
+    }
+
+    func folder(named key: String) -> Folder? { Folders.find(key, in: folders) }
 
     func select(_ id: Session.ID?) {
         guard selectedID != id else { return }
         selectedID = id
+        selected?.isUnseen = false
         onSelectionChange?()
         updateFocus()
     }
@@ -220,9 +314,17 @@ final class SessionStore {
 
     func splitFocused(_ axis: PaneNode.Axis) {
         guard let session = selected else { return }
+        let directory = session.focusedPane?.directory ?? session.panes.first?.directory
         let pane = makePane()
         session.split(axis, with: pane)
-        pane.start(in: session.focusedPane?.directory ?? session.panes.first?.directory)
+        pane.start(in: directory, sessionID: session.shortID)
+    }
+
+    /// Shows the focused pane alone, or brings the split back.
+    func toggleZoom() {
+        guard let session = selected, session.panes.count > 1 else { return }
+        session.zoomedPaneID = session.zoomedPaneID == nil ? session.focusedPaneID : nil
+        onLayoutChange?(session)
     }
 
     func closeFocusedPane() {
@@ -287,7 +389,7 @@ final class SessionStore {
         updateBadge()
     }
 
-    private func updateBadge() {
+    func updateBadge() {
         let count = sessions.filter(\.needsAttention).count
         let label = count > 0 ? "\(count)" : nil
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
@@ -302,12 +404,183 @@ final class SessionStore {
 enum Recents {
     private static let key = "recentDirectories"
     static var directories: [String] {
-        (UserDefaults.standard.stringArray(forKey: key) ?? []).filter { FileManager.default.fileExists(atPath: $0) }
+        (AppDefaults.shared.stringArray(forKey: key) ?? []).filter { FileManager.default.fileExists(atPath: $0) }
     }
     static func add(_ path: String) {
         guard path != NSHomeDirectory() else { return }
-        var list = directories.filter { $0 != path }
+        // macOS paths are case-insensitive: "~/Desktop" and "~/desktop" are one folder.
+        var list = directories.filter { $0.lowercased() != path.lowercased() }
         list.insert(path, at: 0)
-        UserDefaults.standard.set(Array(list.prefix(12)), forKey: key)
+        AppDefaults.shared.set(Array(list.prefix(12)), forKey: key)
+    }
+}
+
+// MARK: - Workflows and cleanup
+
+extension SessionStore {
+    /// Opens each step as a session. A step with `waitForPrevious` starts
+    /// once the previous step's session is no longer running (checked twice
+    /// a second; gives up after an hour or if that session is closed).
+    func run(_ workflow: Workflow, focusFirst: Bool, openedBy: String?, folder: Folder.ID? = nil) {
+        let label = "workflow \(workflow.name)" + (openedBy.map { " (\($0))" } ?? "")
+        Task { @MainActor in
+            var previous: Session?
+            for (index, step) in workflow.steps.enumerated() {
+                if step.waitForPrevious == true, let before = previous {
+                    let deadline = Date().addingTimeInterval(3600)
+                    // Give the previous command time to start before judging it idle.
+                    try? await Task.sleep(for: .milliseconds(1500))
+                    while Date() < deadline, self.sessions.contains(where: { $0.id == before.id }),
+                          before.activity.stateName == "running" || before.activity.stateName == "working" {
+                        try? await Task.sleep(for: .milliseconds(500))
+                    }
+                }
+                let focus = step.focus == true || (focusFirst && index == 0)
+                previous = self.newSession(in: step.directory, command: step.command,
+                                           title: step.title ?? "\(workflow.name) \(index + 1)",
+                                           openedBy: label, select: focus,
+                                           folder: folder.map { .folder($0) } ?? .none)
+            }
+        }
+    }
+
+    /// Closes every session that is idle or exited, except the one shown.
+    /// Returns how many were closed.
+    @discardableResult
+    func closeFinished() -> Int {
+        let done = sessions.filter { session in
+            session.id != selectedID && session.panes.allSatisfy {
+                if case .idle = $0.activity { true } else if case .exited = $0.activity { true } else { false }
+            }
+        }
+        for session in done { close(session) }
+        return done.count
+    }
+}
+
+// MARK: - The `relay` command
+
+extension SessionStore {
+    func session(matching key: String?) -> Session? {
+        guard let key, !key.isEmpty else { return nil }
+        if let n = Int(key), sessions.indices.contains(n - 1) { return sessions[n - 1] }
+        let lower = key.lowercased()
+        return sessions.first { $0.shortID == lower } ?? sessions.first { $0.shortID.hasPrefix(lower) && lower.count >= 4 }
+    }
+
+    func info(_ session: Session) -> SessionInfo {
+        let number = (sessions.firstIndex { $0.id == session.id } ?? 0) + 1
+        let lastExit = session.focusedPane?.blocks.last(where: { !$0.isRunning })?.exitCode
+        return SessionInfo(state: session.activity.stateName, number: number, id: session.shortID,
+                           title: session.title, directory: session.focusedPane?.directory,
+                           detail: session.subtitle, agent: session.activity.agent?.name,
+                           lastExitCode: lastExit, openedBy: session.openedBy,
+                           command: session.launchCommand ?? session.focusedPane?.blocks.first?.command,
+                           folder: session.folderID.flatMap { id in folders.first { $0.id == id }?.name })
+    }
+
+    func handle(_ request: ControlRequest) -> ControlResponse {
+        switch request.command {
+        case .list:
+            return ControlResponse(sessions: sessions.map(info))
+
+        case .new:
+            // Where to start: explicit -d, else the folder's directory, else
+            // the caller's current directory.
+            let linked = request.folder.flatMap { self.folder(named: $0)?.directory }
+            let start = request.directory ?? linked ?? request.workingDirectory
+            if let dir = start {
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else {
+                    return .failure("no such folder: \(dir)")
+                }
+            }
+            let parent = session(matching: request.parent)
+            let opener = parent.map { $0.activity.agent?.name ?? $0.title } ?? "relay"
+            let title = request.title.map { String($0.prefix(60)) }
+            var folderChoice = FolderChoice.none
+            if let name = request.folder {
+                let target = self.folder(named: name) ?? createFolder(name: name, directory: start)
+                folderChoice = .folder(target.id)
+            } else if let parent {
+                folderChoice = parent.folderID.map { .folder($0) } ?? .none // next to the session that asked
+            }
+            let session = newSession(in: start, command: request.text, title: title,
+                                     openedBy: opener, select: request.focus == true, folder: folderChoice)
+            if request.focus != true, let text = request.text {
+                Notifier.shared.postQuietly(title: "\(opener) opened “\(title ?? text)”", sessionID: session.id)
+            }
+            return ControlResponse(session: info(session))
+
+        case .read:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            return ControlResponse(session: info(session), text: pane.screenText(lines: request.lines ?? 40))
+
+        case .send:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
+            pane.send(command: text)
+            return ControlResponse(session: info(session))
+
+        case .focus:
+            guard let session = session(matching: request.session) else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            select(session.id)
+            NSApp.activate()
+            NSApp.windows.first { $0.isVisible && !($0 is NSPanel) }?.makeKeyAndOrderFront(nil)
+            return ControlResponse(session: info(session))
+
+        case .close:
+            guard let session = session(matching: request.session) else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            let busy = session.panes.contains { if case .idle = $0.activity { false } else if case .exited = $0.activity { false } else { true } }
+            if busy && request.force != true {
+                return .failure("session \(session.shortID) (\(session.title)) is still running; use --force to close it anyway")
+            }
+            let closed = info(session)
+            close(session)
+            return ControlResponse(session: closed)
+
+        case .run:
+            guard let workflow = request.workflow else { return .failure("no workflow") }
+            if let problem = workflow.problems().first { return .failure("cannot run \(workflow.name): \(problem)") }
+            let opener = session(matching: request.parent).map { $0.activity.agent?.name ?? $0.title }
+            let folderName = request.folder ?? workflow.name
+            let target = self.folder(named: folderName)
+                ?? createFolder(name: folderName, directory: workflow.steps.first?.directory)
+            run(workflow, focusFirst: request.focus == true, openedBy: opener, folder: target.id)
+            let waits = workflow.steps.filter { $0.waitForPrevious == true }.count
+            let note = waits > 0 ? " (\(waits) waiting for the step before)" : ""
+            return ControlResponse(text: "started workflow \(workflow.name): \(workflow.steps.count) sessions\(note)")
+
+        case .folders:
+            return ControlResponse(folders: folders)
+
+        case .newFolder:
+            guard let name = request.folder, !Folders.cleanName(name).isEmpty else { return .failure("missing folder name") }
+            if let existing = self.folder(named: name) { return ControlResponse(folders: [existing]) }
+            return ControlResponse(folders: [createFolder(name: name, directory: request.directory)])
+
+        case .removeFolder:
+            guard let name = request.folder, let target = self.folder(named: name) else {
+                return .failure("no folder \(request.folder ?? "")")
+            }
+            deleteFolder(target.id)
+            return ControlResponse(folders: [target])
+
+        case .notify:
+            guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                return .failure("no session \(request.session ?? "")")
+            }
+            pane.receiveNotification(request.text ?? "")
+            updateBadge()
+            return ControlResponse(session: info(session))
+        }
     }
 }

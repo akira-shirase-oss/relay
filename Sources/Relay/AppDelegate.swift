@@ -5,6 +5,7 @@ import RelayCore
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let store = SessionStore()
     private var windowController: MainWindowController!
+    private var controlServer: ControlServer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
@@ -15,6 +16,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.store.select(id)
             self?.windowController.window?.makeKeyAndOrderFront(nil)
         }
+
+        let server = ControlServer(path: ControlSocket.path()) { [weak self] request in
+            self?.store.handle(request) ?? .failure("Relay is shutting down")
+        }
+        do { try server.start(); controlServer = server } catch { NSLog("Relay: relay command disabled: \(error)") }
 
         windowController = MainWindowController(store: store)
         windowController.showWindow(nil)
@@ -39,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        controlServer?.stop()
         for session in store.sessions { for pane in session.panes { pane.terminate() } }
     }
 
@@ -53,6 +60,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         store.closeFocusedPane()
     }
     @objc func closeSession(_ sender: Any?) { if let s = store.selected { store.close(s) } }
+    @objc func zoomPane(_ sender: Any?) { store.toggleZoom() }
+    @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
     @objc func toggleRelaySidebar(_ sender: Any?) { windowController.toggleSidebar() }
     @objc func biggerFont(_ sender: Any?) { store.fontSize = min(store.fontSize + 1, Theme.maximumFontSize) }
@@ -72,6 +81,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(zoomPane(_:)):
+            item.title = store.selected?.zoomedPaneID == nil ? "Zoom Pane" : "Show All Panes"
+            return (store.selected?.panes.count ?? 0) > 1
         case #selector(closeSession(_:)), #selector(splitRight(_:)), #selector(splitDown(_:)),
              #selector(previousPrompt(_:)), #selector(nextPrompt(_:)), #selector(clearScrollback(_:)):
             return store.selected != nil
@@ -110,9 +122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         shell.addItem(.separator())
         item(shell, "Split Right", #selector(splitRight(_:)), "d")
         item(shell, "Split Down", #selector(splitDown(_:)), "d", [.command, .shift])
+        item(shell, "Zoom Pane", #selector(zoomPane(_:)), "\r", [.command, .shift])
         shell.addItem(.separator())
         item(shell, "Close Pane", #selector(closePane(_:)), "w")
         item(shell, "Close Session", #selector(closeSession(_:)), "w", [.command, .shift])
+        item(shell, "Close Finished Sessions", #selector(closeFinishedSessions(_:)), "")
 
         let edit = submenu(main, "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")

@@ -1,0 +1,322 @@
+import Foundation
+
+/// What a `relay …` invocation asks for.
+public enum CLIAction: Equatable, Sendable {
+    case request(ControlRequest, json: Bool)
+    /// Polls until the session is no longer busy; exits with its status.
+    case wait(session: String, timeout: TimeInterval?, json: Bool)
+    case help
+    case version
+    case workflowList(json: Bool)
+    case workflowShow(name: String)
+    case workflowRun(name: String, focus: Bool, folder: String?)
+    case workflowSave(name: String, sessions: [String], scope: WorkflowLibrary.Scope?,
+                      description: String?, replace: Bool)
+    case workflowRemove(name: String)
+    case workflowHelp
+}
+
+public struct CLIUsageError: Error, Equatable, CustomStringConvertible {
+    public let message: String
+    public var description: String { message }
+}
+
+public enum CommandLineParser {
+    public static let usage = """
+    relay: control Relay sessions from the command line.
+
+    Run inside a Relay session, or anywhere while Relay is open. Sessions opened
+    this way appear in Relay's sidebar, so you can watch them, type into them and
+    keep them after the command that opened them has finished.
+
+    USAGE
+      relay new [-d DIR] [-t TITLE] [--folder NAME] [--focus] [--] [COMMAND...]
+          Open a session (in DIR, default: the current folder) and run COMMAND.
+          Opens in the background unless --focus is given. Prints the session id.
+          --folder puts it in that sidebar folder (created if missing); without
+          it, a session opened from inside Relay goes next to the one that asked.
+      relay list [--json]
+          List sessions: number, id, state, title and what each is doing.
+      relay read [SESSION] [-n LINES]
+          Print the last LINES (default 40) lines of a session's screen.
+      relay send SESSION TEXT...
+          Type TEXT into a session and press Return.
+      relay wait SESSION [--timeout SECONDS]
+          Wait until the session's command or agent stops (finishes, exits, or
+          waits for input). Exits with the last command's status.
+      relay focus SESSION
+          Show a session in Relay.
+      relay notify [-s SESSION] TEXT...
+          Mark a session as needing you and post a notification.
+      relay close SESSION [--force]
+          Close a session. Refuses while something is running unless --force.
+      relay workflow list | show NAME | run NAME | save NAME --sessions 1,2 | rm NAME
+          Saved sets of sessions you can start again. See `relay workflow help`.
+      relay folder list | new NAME [-d DIR] | rm NAME
+          Sidebar folders that group sessions. A folder linked to DIR starts its
+          sessions there. Removing a folder keeps its sessions open.
+
+    SESSION is a number from the sidebar (1, 2, …) or an id from `relay list`.
+    Inside a Relay session it defaults to that session where it is optional.
+    States: idle, running, working (agent), waiting (agent needs you), exited.
+
+    EXAMPLES
+      relay new -t "dev server" -- npm run dev
+      relay new -t tests -- cargo test && relay wait 3
+      relay read 3 -n 20
+    """
+
+    public static func parse(_ arguments: [String], environment: [String: String] = [:],
+                             currentDirectory: String = FileManager.default.currentDirectoryPath) throws -> CLIAction {
+        var args = arguments[...]
+        guard let verb = args.popFirst() else { return .help }
+        let here = environment["RELAY_SESSION_ID"]
+
+        switch verb {
+        case "help", "-h", "--help":
+            return .help
+        case "version", "--version", "-V":
+            return .version
+
+        case "new", "open":
+            var request = ControlRequest(command: .new, focus: false, parent: here, workingDirectory: currentDirectory)
+            var json = false
+            loop: while let arg = args.first {
+                switch arg {
+                case "-d", "--dir": args.removeFirst(); request.directory = try value(&args, for: arg).expandingTilde(relativeTo: currentDirectory)
+                case "-t", "--title": args.removeFirst(); request.title = try value(&args, for: arg)
+                case "--focus", "-f": args.removeFirst(); request.focus = true
+                case "--folder", "-F": args.removeFirst(); request.folder = try value(&args, for: arg)
+                case "--json": args.removeFirst(); json = true
+                case "--": args.removeFirst(); break loop
+                default:
+                    if arg.hasPrefix("-") { throw CLIUsageError(message: "relay new: unknown option \(arg)") }
+                    break loop
+                }
+            }
+            let command = args.joined(separator: " ")
+            request.text = command.isEmpty ? nil : command
+            return .request(request, json: json)
+
+        case "list", "ls":
+            let json = args.contains("--json")
+            if let extra = args.first(where: { $0 != "--json" }) {
+                throw CLIUsageError(message: "relay list: unexpected argument \(extra)")
+            }
+            return .request(ControlRequest(command: .list), json: json)
+
+        case "read":
+            var request = ControlRequest(command: .read, session: here, lines: 40)
+            var json = false
+            while let arg = args.popFirst() {
+                switch arg {
+                case "-n", "--lines":
+                    guard let n = Int(try value(&args, for: arg)), n > 0 else {
+                        throw CLIUsageError(message: "relay read: -n needs a positive number")
+                    }
+                    request.lines = min(n, 10_000)
+                case "--json": json = true
+                default:
+                    if arg.hasPrefix("-") { throw CLIUsageError(message: "relay read: unknown option \(arg)") }
+                    request.session = arg
+                }
+            }
+            guard request.session != nil else { throw CLIUsageError(message: "relay read: which session? (see relay list)") }
+            return .request(request, json: json)
+
+        case "send", "type":
+            guard let session = args.popFirst() else { throw CLIUsageError(message: "relay send: missing SESSION") }
+            let text = args.joined(separator: " ")
+            guard !text.isEmpty else { throw CLIUsageError(message: "relay send: missing TEXT") }
+            return .request(ControlRequest(command: .send, session: session, text: text), json: false)
+
+        case "close", "rm", "kill":
+            guard let session = args.first(where: { !$0.hasPrefix("-") }) else {
+                throw CLIUsageError(message: "relay close: missing SESSION")
+            }
+            let force = args.contains("--force") || args.contains("-f")
+            return .request(ControlRequest(command: .close, session: session, force: force), json: false)
+
+        case "workflow", "workflows", "wf":
+            return try parseWorkflow(&args)
+
+        case "folder", "folders":
+            switch args.popFirst() {
+            case nil, "list", "ls":
+                return .request(ControlRequest(command: .folders), json: args.contains("--json"))
+            case "new", "add", "create":
+                var name: String?
+                var directory: String?
+                while let arg = args.popFirst() {
+                    if arg == "-d" || arg == "--dir" {
+                        directory = try value(&args, for: arg).expandingTilde(relativeTo: currentDirectory)
+                    } else if name == nil {
+                        name = arg
+                    } else {
+                        name! += " " + arg
+                    }
+                }
+                guard let name else { throw CLIUsageError(message: "relay folder new: missing NAME") }
+                return .request(ControlRequest(command: .newFolder, directory: directory, folder: name), json: false)
+            case "rm", "remove", "delete":
+                let name = args.joined(separator: " ")
+                guard !name.isEmpty else { throw CLIUsageError(message: "relay folder rm: missing NAME") }
+                return .request(ControlRequest(command: .removeFolder, folder: name), json: false)
+            case let other?:
+                throw CLIUsageError(message: "relay folder: unknown command '\(other)'")
+            }
+
+        case "focus", "show":
+            guard let session = args.popFirst() ?? here else { throw CLIUsageError(message: "relay focus: missing SESSION") }
+            return .request(ControlRequest(command: .focus, session: session), json: false)
+
+        case "notify":
+            var session = here
+            if args.first == "-s" || args.first == "--session" {
+                args.removeFirst()
+                session = try value(&args, for: "-s")
+            }
+            let text = args.joined(separator: " ")
+            guard !text.isEmpty else { throw CLIUsageError(message: "relay notify: missing TEXT") }
+            guard session != nil else { throw CLIUsageError(message: "relay notify: run it inside Relay or pass -s SESSION") }
+            return .request(ControlRequest(command: .notify, session: session, text: text), json: false)
+
+        case "wait":
+            var session: String?
+            var timeout: TimeInterval?
+            var json = false
+            while let arg = args.popFirst() {
+                switch arg {
+                case "--timeout", "-t":
+                    guard let t = TimeInterval(try value(&args, for: arg)), t > 0 else {
+                        throw CLIUsageError(message: "relay wait: --timeout needs a positive number of seconds")
+                    }
+                    timeout = t
+                case "--json": json = true
+                default:
+                    if arg.hasPrefix("-") { throw CLIUsageError(message: "relay wait: unknown option \(arg)") }
+                    session = arg
+                }
+            }
+            guard let session else { throw CLIUsageError(message: "relay wait: missing SESSION") }
+            return .wait(session: session, timeout: timeout, json: json)
+
+        default:
+            throw CLIUsageError(message: "relay: unknown command '\(verb)'. Try relay help.")
+        }
+    }
+
+    public static let workflowUsage = """
+    relay workflow: saved sets of sessions you can start again.
+
+    A workflow is a JSON file. Project workflows live in <project>/.relay/workflows/
+    (commit them with the repository); personal ones in
+    ~/Library/Application Support/Relay/workflows/. A project workflow hides a
+    personal one with the same name.
+
+    USAGE
+      relay workflow list [--json]
+      relay workflow show NAME
+      relay workflow run NAME [--focus] [--folder NAME]
+          Open every step as a session, grouped in a sidebar folder (default:
+          one named after the workflow). Relative directories start at the
+          project root (personal workflows: the current folder).
+      relay workflow save NAME --sessions 1,3,4 [--personal|--project]
+                          [--description TEXT] [--replace]
+          Save running sessions (their folder, title and the command they were
+          opened with) as a workflow. Default: the project, if inside one.
+      relay workflow rm NAME
+
+    FILE FORMAT (agents can write this file directly)
+      {
+        "name": "dev",
+        "description": "Install, then server, tests and an agent",
+        "steps": [
+          { "title": "install", "command": "npm install" },
+          { "title": "server", "command": "npm run dev", "waitForPrevious": true },
+          { "title": "tests", "command": "npm test -- --watch" },
+          { "title": "agent", "command": "claude", "directory": "packages/api", "focus": true }
+        ]
+      }
+      Every step field is optional. "waitForPrevious" starts the step only after
+      the previous step's command has stopped. At most 20 steps.
+    """
+
+    private static func parseWorkflow(_ args: inout ArraySlice<String>) throws -> CLIAction {
+        guard let sub = args.popFirst() else { return .workflowHelp }
+        switch sub {
+        case "help", "-h", "--help":
+            return .workflowHelp
+        case "list", "ls":
+            return .workflowList(json: args.contains("--json"))
+        case "show", "cat":
+            guard let name = args.popFirst() else { throw CLIUsageError(message: "relay workflow show: missing NAME") }
+            return .workflowShow(name: name)
+        case "run", "start":
+            guard let name = args.first else {
+                throw CLIUsageError(message: "relay workflow run: missing NAME")
+            }
+            if name.hasPrefix("-") { throw CLIUsageError(message: "relay workflow run: NAME comes first") }
+            var folder: String?
+            if let i = args.firstIndex(of: "--folder"), args.index(after: i) < args.endIndex {
+                folder = args[args.index(after: i)]
+            }
+            return .workflowRun(name: name, focus: args.contains("--focus"), folder: folder)
+        case "rm", "remove", "delete":
+            guard let name = args.popFirst() else { throw CLIUsageError(message: "relay workflow rm: missing NAME") }
+            return .workflowRemove(name: name)
+        case "save":
+            var name: String?
+            var sessions: [String] = []
+            var scope: WorkflowLibrary.Scope?
+            var description: String?
+            var replace = false
+            while let arg = args.popFirst() {
+                switch arg {
+                case "--sessions", "-s":
+                    sessions += try value(&args, for: arg).split(separator: ",").map {
+                        $0.trimmingCharacters(in: .whitespaces)
+                    }.filter { !$0.isEmpty }
+                case "--personal", "--global": scope = .personal
+                case "--project": scope = .project
+                case "--description", "-m": description = try value(&args, for: arg)
+                case "--replace", "--force": replace = true
+                default:
+                    if arg.hasPrefix("-") { throw CLIUsageError(message: "relay workflow save: unknown option \(arg)") }
+                    if name == nil { name = arg } else { sessions.append(arg) }
+                }
+            }
+            guard let name else { throw CLIUsageError(message: "relay workflow save: missing NAME") }
+            guard !sessions.isEmpty else {
+                throw CLIUsageError(message: "relay workflow save: which sessions? (--sessions 1,2; see relay list)")
+            }
+            return .workflowSave(name: name, sessions: sessions, scope: scope, description: description, replace: replace)
+        default:
+            throw CLIUsageError(message: "relay workflow: unknown command '\(sub)'. Try relay workflow help.")
+        }
+    }
+
+    private static func value(_ args: inout ArraySlice<String>, for option: String) throws -> String {
+        guard let v = args.popFirst() else { throw CLIUsageError(message: "\(option) needs a value") }
+        return v
+    }
+
+    /// Formats `relay list` for people.
+    public static func table(_ sessions: [SessionInfo]) -> String {
+        guard !sessions.isEmpty else { return "No sessions." }
+        return sessions.map { s in
+            let state = s.state.padding(toLength: 8, withPad: " ", startingAt: 0)
+            let title = s.title.count > 24 ? String(s.title.prefix(23)) + "…" : s.title
+            let folder = s.folder.map { "[\($0)] " } ?? ""
+            return "\(s.number)\t\(s.id)\t\(state)\(title.padding(toLength: 25, withPad: " ", startingAt: 0))\(folder)\(s.detail)"
+        }.joined(separator: "\n")
+    }
+}
+
+extension String {
+    func expandingTilde(relativeTo base: String) -> String {
+        let expanded = (self as NSString).expandingTildeInPath
+        if expanded.hasPrefix("/") { return (expanded as NSString).standardizingPath }
+        return ((base as NSString).appendingPathComponent(expanded) as NSString).standardizingPath
+    }
+}

@@ -1,0 +1,225 @@
+import Foundation
+
+// The `relay` command talks to the running app over a Unix socket that only
+// the same user can open. One request per connection: a JSON line in, a JSON
+// document out.
+
+public struct ControlRequest: Codable, Equatable, Sendable {
+    public enum Command: String, Codable, Sendable {
+        case new, list, read, send, focus, notify, close, run, folders, newFolder, removeFolder
+    }
+
+    public var command: Command
+    /// A session, by its number in the sidebar ("2") or its id ("3fa2c1d0").
+    public var session: String?
+    /// A directory given explicitly (`-d`).
+    public var directory: String?
+    /// For `new`: the caller's current directory, used when neither `-d`
+    /// nor a folder linked to a directory says where to start.
+    public var workingDirectory: String?
+    public var title: String?
+    /// For `new`: the command to run. For `send`: the text to type.
+    public var text: String?
+    /// For `read`: how many lines from the end.
+    public var lines: Int?
+    /// For `new`: show the new session instead of opening it in the background.
+    public var focus: Bool?
+    /// For `new`: the session whose shell ran `relay` (from RELAY_SESSION_ID),
+    /// so the sidebar can say who opened the new session.
+    public var parent: String?
+    /// For `close`: close even if something is still running.
+    public var force: Bool?
+    /// For `run`: the workflow, with absolute directories.
+    public var workflow: Workflow?
+    /// For `new` and `run`: the sidebar folder to put sessions in (created
+    /// if missing). For the folder commands: the folder's name.
+    public var folder: String?
+
+    public init(command: Command, session: String? = nil, directory: String? = nil, title: String? = nil,
+                text: String? = nil, lines: Int? = nil, focus: Bool? = nil, parent: String? = nil,
+                force: Bool? = nil, workflow: Workflow? = nil, folder: String? = nil,
+                workingDirectory: String? = nil) {
+        self.command = command
+        self.session = session
+        self.directory = directory
+        self.title = title
+        self.text = text
+        self.lines = lines
+        self.focus = focus
+        self.parent = parent
+        self.force = force
+        self.workflow = workflow
+        self.folder = folder
+        self.workingDirectory = workingDirectory
+    }
+}
+
+public struct SessionInfo: Codable, Equatable, Sendable {
+    /// idle, running, working, waiting or exited.
+    public var state: String
+    public var number: Int
+    public var id: String
+    public var title: String
+    public var directory: String?
+    /// What the session is doing, in words (the sidebar subtitle).
+    public var detail: String
+    public var agent: String?
+    /// The exit status of the last finished command.
+    public var lastExitCode: Int32?
+    /// Set when the session was opened with `relay new`: who opened it.
+    public var openedBy: String?
+    /// The command the session was opened with, if any.
+    public var command: String?
+    /// The sidebar folder it is in.
+    public var folder: String?
+
+    public init(state: String, number: Int, id: String, title: String, directory: String?, detail: String,
+                agent: String?, lastExitCode: Int32?, openedBy: String?, command: String? = nil,
+                folder: String? = nil) {
+        self.state = state
+        self.number = number
+        self.id = id
+        self.title = title
+        self.directory = directory
+        self.detail = detail
+        self.agent = agent
+        self.lastExitCode = lastExitCode
+        self.openedBy = openedBy
+        self.command = command
+        self.folder = folder
+    }
+
+    /// True while a command or agent is still going.
+    public var isBusy: Bool { state == "running" || state == "working" }
+}
+
+public struct ControlResponse: Codable, Equatable, Sendable {
+    public var ok: Bool
+    public var error: String?
+    public var session: SessionInfo?
+    public var sessions: [SessionInfo]?
+    public var folders: [Folder]?
+    public var text: String?
+
+    public init(ok: Bool = true, error: String? = nil, session: SessionInfo? = nil,
+                sessions: [SessionInfo]? = nil, folders: [Folder]? = nil, text: String? = nil) {
+        self.ok = ok
+        self.error = error
+        self.session = session
+        self.sessions = sessions
+        self.folders = folders
+        self.text = text
+    }
+
+    public static func failure(_ message: String) -> ControlResponse { ControlResponse(ok: false, error: message) }
+}
+
+public extension Activity {
+    /// The one-word state used by the `relay` command.
+    var stateName: String {
+        switch self {
+        case .idle: "idle"
+        case .running: "running"
+        case .agentWorking: "working"
+        case .agentWaiting: "waiting"
+        case .exited: "exited"
+        }
+    }
+}
+
+public enum ControlSocket {
+    /// `~/Library/Application Support/Relay/control.sock`, unless
+    /// `RELAY_SOCKET` names another path.
+    public static func path(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let custom = environment["RELAY_SOCKET"], !custom.isEmpty { return custom }
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support.appendingPathComponent("Relay/control.sock").path
+    }
+
+    /// Requests and responses are capped to keep a bad client harmless.
+    public static let maximumMessageBytes = 1 << 20
+
+    /// Sends one request and returns the response (blocking).
+    public static func send(_ request: ControlRequest, to path: String, timeout: TimeInterval = 10) throws -> ControlResponse {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { throw ControlError.connect("socket() failed") }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: Int(timeout), tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+
+        var address = try socketAddress(path)
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else {
+            throw ControlError.connect("Relay is not running (no socket at \(path)).")
+        }
+
+        var data = try JSONEncoder().encode(request)
+        data.append(UInt8(ascii: "\n"))
+        try writeAll(fd, data)
+        let reply = try readAll(fd, limit: maximumMessageBytes)
+        guard !reply.isEmpty else { throw ControlError.protocolError("Relay closed the connection without replying.") }
+        return try JSONDecoder().decode(ControlResponse.self, from: reply)
+    }
+
+    public static func socketAddress(_ path: String) throws -> sockaddr_un {
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard bytes.count < capacity else { throw ControlError.connect("Socket path is too long: \(path)") }
+        withUnsafeMutableBytes(of: &address.sun_path) { raw in
+            raw.copyBytes(from: bytes)
+            raw[bytes.count] = 0
+        }
+        return address
+    }
+
+    public static func writeAll(_ fd: Int32, _ data: Data) throws {
+        try data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let n = write(fd, raw.baseAddress! + offset, raw.count - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    throw ControlError.protocolError("write failed (\(errno))")
+                }
+                offset += n
+            }
+        }
+    }
+
+    /// Reads until EOF or until `stopAtNewline` sees a newline.
+    public static func readAll(_ fd: Int32, limit: Int, stopAtNewline: Bool = false) throws -> Data {
+        var result = Data()
+        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n < 0 {
+                if errno == EINTR { continue }
+                throw ControlError.protocolError(errno == EAGAIN ? "timed out waiting for Relay" : "read failed (\(errno))")
+            }
+            if n == 0 { break }
+            result.append(contentsOf: buffer[0..<n])
+            if result.count > limit { throw ControlError.protocolError("message too large") }
+            if stopAtNewline, buffer[0..<n].contains(UInt8(ascii: "\n")) { break }
+        }
+        return result
+    }
+}
+
+public enum ControlError: Error, CustomStringConvertible {
+    case connect(String)
+    case protocolError(String)
+    public var description: String {
+        switch self {
+        case .connect(let m), .protocolError(let m): m
+        }
+    }
+}

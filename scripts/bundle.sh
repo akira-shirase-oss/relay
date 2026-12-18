@@ -11,11 +11,15 @@ BUNDLE_ID="io.github.akira-shirase-oss.relay"
 APP="build/Relay.app"
 
 swift build -c release --product Relay
+swift build -c release --product RelayCLI
 BIN_DIR="$(swift build -c release --show-bin-path)"
 
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APP/Contents/Helpers"
 cp "$BIN_DIR/Relay" "$APP/Contents/MacOS/Relay"
+# The `relay` command. It lives in Helpers because "relay" and "Relay"
+# are the same name on a case-insensitive disk.
+cp "$BIN_DIR/RelayCLI" "$APP/Contents/Helpers/relay"
 if [ -d "$BIN_DIR/PackageFrameworks" ] && [ -n "$(ls -A "$BIN_DIR/PackageFrameworks")" ]; then
   mkdir -p "$APP/Contents/Frameworks"
   cp -R "$BIN_DIR/PackageFrameworks/"* "$APP/Contents/Frameworks/"
@@ -57,6 +61,11 @@ for arg in "$@"; do
       rm -rf "$HOME/Applications/Relay.app"
       cp -R "$APP" "$HOME/Applications/Relay.app"
       echo "Installed ~/Applications/Relay.app"
+      # Make `relay` available in every terminal, not only inside Relay.
+      if [ -d "$HOME/.local/bin" ]; then
+        ln -sf "$HOME/Applications/Relay.app/Contents/Helpers/relay" "$HOME/.local/bin/relay"
+        echo "Linked ~/.local/bin/relay"
+      fi
       ;;
     --open)
       open "$APP"

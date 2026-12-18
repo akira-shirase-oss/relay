@@ -67,18 +67,32 @@ final class Pane: Identifiable {
 
     /// Starts the user's login shell in `directory`. If `command` is given
     /// it is typed into the shell once the first prompt is ready.
-    func start(in directory: String?, command: String? = nil) {
+    func start(in directory: String?, command: String? = nil, sessionID: String? = nil) {
         let env = AppEnvironment.shared
         let shellName = URL(fileURLWithPath: env.shell).lastPathComponent
         let cwd = directory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? NSHomeDirectory()
         tracker.handle(.directoryChanged(cwd))
         pendingCommand = command
-        terminal.startProcess(executable: env.shell, args: [], environment: env.environmentForShell(),
+        let shellEnvironment = env.environmentForShell(sessionID: sessionID, socketPath: ControlSocket.path())
+        terminal.startProcess(executable: env.shell, args: [], environment: shellEnvironment,
                               execName: "-" + shellName, currentDirectory: cwd)
         if command != nil {
             // Shells without the integration never send a prompt mark.
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in self?.sendPendingCommand() }
         }
+    }
+
+    /// A notification from `relay notify`, handled like an agent's own.
+    func receiveNotification(_ text: String) {
+        apply(.notification(title: "", body: PaneDelegate.clean(text)))
+    }
+
+    /// The last `lines` lines of the screen and scrollback, trailing blanks trimmed.
+    func screenText(lines: Int) -> String {
+        let rows = terminal.terminalContentSnapshot(region: .history(maximumScrollbackRows: max(lines, 1)))?.rows ?? []
+        var text = rows.map { $0.text.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+        while text.last?.isEmpty == true { text.removeLast() }
+        return text.suffix(lines).joined(separator: "\n")
     }
 
     func send(command: String) {
@@ -148,7 +162,7 @@ final class Pane: Identifiable {
 
 /// Receives SwiftTerm's callbacks and forwards them to the pane.
 @MainActor
-private final class PaneDelegate: LocalProcessTerminalViewDelegate {
+final class PaneDelegate: LocalProcessTerminalViewDelegate {
     weak var pane: Pane?
     init(pane: Pane) { self.pane = pane }
 

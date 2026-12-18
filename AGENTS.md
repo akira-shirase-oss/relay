@@ -22,6 +22,12 @@ running command-line coding agents. Read `README.md` first.
   own OSC 133 marks (powerlevel10k does).
 - Swift 6 language mode; keep the build free of warnings in our sources.
 - Light animations only: no infinite or decorative animation.
+- **The control socket is the only way in.** Owner-only (0600, `getpeereid`
+  checked), close-on-exec, one request per connection. Never add a URL scheme
+  or network listener that can run commands.
+- Automated runs (`RELAY_SNAPSHOT_DIR`, `RELAY_TEST_MODE=1`) use a separate
+  settings domain (`AppDefaults`) and post no notifications; never test against
+  the user's folders or recents.
 
 ## Verify
 
@@ -31,7 +37,14 @@ scripts/bundle.sh
 RELAY_SNAPSHOT_DIR=/tmp/relay-snaps build/Relay.app/Contents/MacOS/Relay
 ```
 
-The last command runs a scripted tour (shell, pretend agent, split,
+End to end (the app and the `relay` command over a private socket):
+
+```sh
+S=$(mktemp -d); RELAY_SOCKET=$S/r.sock RELAY_TEST_MODE=1 build/Relay.app/Contents/MacOS/Relay $S & 
+RELAY_SOCKET=$S/r.sock build/Relay.app/Contents/Helpers/relay new -- 'echo hi'   # then list/read/wait/close
+```
+
+The snapshot command runs a scripted tour (shell, pretend agent, split,
 inspector, launcher), writes a PNG of the window plus each pane's screen text
 per step into the folder, then quits. Terminal text is drawn with Metal, so it
 is in the `.txt` files, not the PNGs. Notifications are off in this mode.

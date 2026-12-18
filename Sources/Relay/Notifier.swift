@@ -13,7 +13,9 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         guard Bundle.main.bundleIdentifier != nil, !isSnapshotRun else { return nil }
         return UNUserNotificationCenter.current()
     }
+    /// Off in the snapshot tour and in automated tests (RELAY_NO_NOTIFICATIONS=1).
     private let isSnapshotRun = ProcessInfo.processInfo.environment["RELAY_SNAPSHOT_DIR"] != nil
+        || ProcessInfo.processInfo.environment["RELAY_NO_NOTIFICATIONS"] == "1" || AppDefaults.isTestRun
 
     func setUp() {
         guard let center else { return }
@@ -36,6 +38,16 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         // One notification per session at a time: newer replaces older.
         let id = sessionID?.uuidString ?? UUID().uuidString
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+    }
+
+    /// A silent notification, only when Relay is not the active app (when
+    /// it is, the sidebar entry and its dot are enough).
+    func postQuietly(title: String, sessionID: UUID) {
+        guard !NSApp.isActive, let center else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.userInfo = ["session": sessionID.uuidString]
+        center.add(UNNotificationRequest(identifier: sessionID.uuidString, content: content, trigger: nil))
     }
 
     func clear(sessionID: UUID) {

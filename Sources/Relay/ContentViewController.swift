@@ -26,7 +26,8 @@ final class ContentViewController: NSViewController {
         view.subviews.forEach { $0.removeFromSuperview() }
         guard let session = store.selected else { shownSessionID = nil; return }
         shownSessionID = session.id
-        let content = build(session.root)
+        let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }
+        let content = build(zoomed.map { .pane($0) } ?? session.root)
         content.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(content)
         NSLayoutConstraint.activate([
@@ -50,7 +51,7 @@ final class ContentViewController: NSViewController {
 
     func updateDimming() {
         guard let session = store.selected else { return }
-        let several = session.panes.count > 1
+        let several = session.panes.count > 1 && session.zoomedPaneID == nil
         for pane in session.panes {
             pane.host.isDimmed = several && pane.id != session.focusedPaneID
         }

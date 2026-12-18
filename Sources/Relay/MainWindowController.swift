@@ -16,7 +16,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     init(store: SessionStore) {
         self.store = store
         content = ContentViewController(store: store)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
+        let window = RelayWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 760),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "Relay"
@@ -31,7 +31,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         let sidebar = NSHostingController(rootView: SidebarView(
             store: store,
             onNewSession: { [weak store] in store?.newSession() },
-            onOpenLauncher: { [weak self] in self?.showPalette() }))
+            onOpenFullScreen: { [weak self] id in self?.openFullScreen(id) },
+            onOpenLauncher: { [weak self] in self?.showPalette() },
+            onStartAgent: { [weak self] agent, folder in
+                self?.store.newSession(in: folder.directory, command: agent.command, folder: .folder(folder.id))
+            }))
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 360
@@ -44,7 +48,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         inspectorItem = NSSplitViewItem(inspectorWithViewController: inspector)
         inspectorItem.minimumThickness = 240
         inspectorItem.maximumThickness = 520
-        inspectorItem.isCollapsed = !UserDefaults.standard.bool(forKey: "inspectorOpen")
+        inspectorItem.isCollapsed = !AppDefaults.shared.bool(forKey: "inspectorOpen")
 
         split.splitViewItems = [sidebarItem, contentItem, inspectorItem]
         split.splitView.autosaveName = "RelayMainSplit"
@@ -118,12 +122,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func toggleInspector() {
         inspectorItem.animator().isCollapsed.toggle()
-        UserDefaults.standard.set(!inspectorItem.isCollapsed, forKey: "inspectorOpen")
+        AppDefaults.shared.set(!inspectorItem.isCollapsed, forKey: "inspectorOpen")
         refreshChanges()
     }
 
     func toggleSidebar() {
         split.toggleSidebar(nil)
+    }
+
+    /// Shows a session and puts the window in full screen.
+    func openFullScreen(_ id: Session.ID) {
+        store.select(id)
+        guard let window else { return }
+        if !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+        focusTerminal()
     }
 
     func showPalette() {
@@ -164,6 +176,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
+    func runWorkflow(_ entry: WorkflowLibrary.Entry, from directory: String?) {
+        do {
+            let workflow = try WorkflowLibrary.read(URL(fileURLWithPath: entry.path))
+            if let problem = workflow.problems().first { return showError("Cannot run \(entry.name): \(problem).") }
+            let base = WorkflowLibrary.base(for: entry, runFrom: directory ?? NSHomeDirectory())
+            store.run(workflow.resolved(base: base), focusFirst: true, openedBy: nil)
+        } catch {
+            showError("\(error)")
+        }
+    }
+
     private func showError(_ text: String) {
         guard let window else { return }
         let alert = NSAlert()
@@ -185,6 +208,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 self?.startAgent(agent, in: dir, isolated: isolated)
             })
         }
+        // Saved workflows for this project, then personal ones.
+        let root = dir.flatMap(WorkflowLibrary.projectRoot(for:))
+        for entry in WorkflowLibrary.entries(projectRoot: root) {
+            let steps = entry.stepCount == 1 ? "1 session" : "\(entry.stepCount) sessions"
+            let detail = entry.problem.map { "⚠ \($0)" } ?? [steps, entry.scope.rawValue, entry.description]
+                .compactMap { $0 }.joined(separator: " · ")
+            items.append(PaletteItem(id: "workflow-\(entry.path)", kind: .session, title: "Run workflow: \(entry.name)",
+                                     subtitle: detail, symbol: "square.stack.3d.up", shortcut: nil) { [weak self] _ in
+                self?.runWorkflow(entry, from: dir)
+            })
+        }
         items.append(PaletteItem(id: "new", kind: .session, title: "New session", subtitle: here,
                                  symbol: "plus.square", shortcut: "⌘T") { [weak self] _ in
             self?.store.newSession()
@@ -202,6 +236,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             ("Split right", "rectangle.split.2x1", "⌘D", { [weak self] in self?.store.splitFocused(.horizontal) }),
             ("Split down", "rectangle.split.1x2", "⇧⌘D", { [weak self] in self?.store.splitFocused(.vertical) }),
             ("Toggle inspector", "sidebar.right", "⌘I", { [weak self] in self?.toggleInspector() }),
+            ("Zoom pane", "arrow.up.left.and.arrow.down.right", "⇧⌘↩", { [weak self] in self?.store.toggleZoom() }),
+            ("Close finished sessions", "xmark.bin", nil, { [weak self] in self?.store.closeFinished() }),
             ("Close pane", "xmark", "⌘W", { [weak self] in self?.store.closeFocusedPane() }),
         ]
         for (title, symbol, shortcut, run) in actions {

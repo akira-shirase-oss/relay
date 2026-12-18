@@ -1,0 +1,218 @@
+import Foundation
+import Testing
+@testable import RelayCore
+
+@Suite struct CommandLineParserTests {
+    func parse(_ args: String..., env: [String: String] = [:]) throws -> CLIAction {
+        try CommandLineParser.parse(args, environment: env, currentDirectory: "/work/app")
+    }
+
+    @Test func newTakesOptionsThenTheCommand() throws {
+        let action = try parse("new", "-t", "dev server", "-d", "web", "--", "npm", "run", "dev",
+                               env: ["RELAY_SESSION_ID": "abcd1234"])
+        #expect(action == .request(ControlRequest(command: .new, directory: "/work/app/web", title: "dev server",
+                                                  text: "npm run dev", focus: false, parent: "abcd1234",
+                                                  workingDirectory: "/work/app"), json: false))
+    }
+
+    @Test func newWithoutCommandOpensAPlainShellInTheCurrentFolder() throws {
+        // No -d: the directory is left to the folder or the caller's folder.
+        #expect(try parse("new", "--focus") == .request(ControlRequest(command: .new, focus: true,
+                                                                       workingDirectory: "/work/app"), json: false))
+    }
+
+    @Test func newStopsAtTheFirstNonOption() throws {
+        guard case .request(let r, _) = try parse("new", "cargo", "test", "-q") else { Issue.record(); return }
+        #expect(r.text == "cargo test -q")
+    }
+
+    @Test func readDefaultsToTheCurrentSession() throws {
+        #expect(try parse("read", "-n", "5", env: ["RELAY_SESSION_ID": "s1"])
+                == .request(ControlRequest(command: .read, session: "s1", lines: 5), json: false))
+        #expect(throws: CLIUsageError.self) { try parse("read") }
+        #expect(throws: CLIUsageError.self) { try parse("read", "2", "-n", "zero") }
+    }
+
+    @Test func sendJoinsTheText() throws {
+        #expect(try parse("send", "3", "git", "status")
+                == .request(ControlRequest(command: .send, session: "3", text: "git status"), json: false))
+        #expect(throws: CLIUsageError.self) { try parse("send", "3") }
+    }
+
+    @Test func closeRefusesBusySessionsUnlessForced() throws {
+        #expect(try parse("close", "2") == .request(ControlRequest(command: .close, session: "2", force: false), json: false))
+        #expect(try parse("close", "--force", "2") == .request(ControlRequest(command: .close, session: "2", force: true), json: false))
+    }
+
+    @Test func notifyNeedsASession() throws {
+        #expect(throws: CLIUsageError.self) { try parse("notify", "done") }
+        #expect(try parse("notify", "tests", "pass", env: ["RELAY_SESSION_ID": "x"])
+                == .request(ControlRequest(command: .notify, session: "x", text: "tests pass"), json: false))
+    }
+
+    @Test func waitParsesTimeout() throws {
+        #expect(try parse("wait", "4", "--timeout", "30") == .wait(session: "4", timeout: 30, json: false))
+        #expect(throws: CLIUsageError.self) { try parse("wait") }
+    }
+
+    @Test func workflowSubcommands() throws {
+        #expect(try parse("workflow") == .workflowHelp)
+        #expect(try parse("workflow", "run", "dev", "--focus") == .workflowRun(name: "dev", focus: true, folder: nil))
+        #expect(try parse("workflow", "run", "dev", "--folder", "Sprint") == .workflowRun(name: "dev", focus: false, folder: "Sprint"))
+        #expect(try parse("wf", "save", "dev", "--sessions", "1, 3", "--personal", "-m", "Daily")
+                == .workflowSave(name: "dev", sessions: ["1", "3"], scope: .personal, description: "Daily", replace: false))
+        #expect(throws: CLIUsageError.self) { try parse("workflow", "save", "dev") }
+        #expect(throws: CLIUsageError.self) { try parse("workflow", "fly") }
+    }
+
+    @Test func folderCommands() throws {
+        #expect(try parse("folder") == .request(ControlRequest(command: .folders), json: false))
+        #expect(try parse("folder", "new", "API", "work", "-d", "api")
+                == .request(ControlRequest(command: .newFolder, directory: "/work/app/api", folder: "API work"), json: false))
+        #expect(try parse("folder", "rm", "API", "work") == .request(ControlRequest(command: .removeFolder, folder: "API work"), json: false))
+        guard case .request(let r, _) = try parse("new", "--folder", "API", "--", "make") else { Issue.record(); return }
+        #expect(r.folder == "API" && r.text == "make")
+        #expect(throws: CLIUsageError.self) { try parse("folder", "new") }
+    }
+
+    @Test func unknownCommandsAndOptionsAreErrors() {
+        #expect(throws: CLIUsageError.self) { try parse("explode") }
+        #expect(throws: CLIUsageError.self) { try parse("new", "--bogus") }
+    }
+
+    @Test func helpAndVersion() throws {
+        #expect(try CommandLineParser.parse([]) == .help)
+        #expect(try parse("--version") == .version)
+    }
+}
+
+@Suite struct ControlMessageTests {
+    @Test func requestsRoundTripAsJSON() throws {
+        let workflow = Workflow(name: "dev", steps: [.init(title: "a", directory: "/x", command: "ls", waitForPrevious: nil, focus: true)])
+        let request = ControlRequest(command: .run, focus: true, parent: "p", workflow: workflow)
+        let decoded = try JSONDecoder().decode(ControlRequest.self, from: JSONEncoder().encode(request))
+        #expect(decoded == request)
+    }
+
+    @Test func busyStates() {
+        let info = { (state: String) in
+            SessionInfo(state: state, number: 1, id: "a", title: "t", directory: nil, detail: "", agent: nil,
+                        lastExitCode: nil, openedBy: nil)
+        }
+        #expect(info("running").isBusy && info("working").isBusy)
+        #expect(!info("idle").isBusy && !info("waiting").isBusy && !info("exited").isBusy)
+    }
+
+    @Test func socketAddressRejectsLongPaths() {
+        #expect(throws: ControlError.self) { try ControlSocket.socketAddress(String(repeating: "x", count: 200)) }
+        #expect((try? ControlSocket.socketAddress("/tmp/r.sock")) != nil)
+    }
+
+    @Test func socketPathHonoursOverride() {
+        #expect(ControlSocket.path(environment: ["RELAY_SOCKET": "/tmp/x.sock"]) == "/tmp/x.sock")
+        #expect(ControlSocket.path(environment: [:]).hasSuffix("Relay/control.sock"))
+    }
+}
+
+@Suite struct WorkflowTests {
+    @Test func problemsAreReported() {
+        #expect(Workflow(name: "ok", steps: [.init(command: "ls")]).problems().isEmpty)
+        #expect(!Workflow(name: "!!!", steps: [.init()]).problems().isEmpty)
+        #expect(!Workflow(name: "x", steps: []).problems().isEmpty)
+        #expect(!Workflow(name: "x", steps: [.init(waitForPrevious: true)]).problems().isEmpty)
+        #expect(!Workflow(name: "x", steps: Array(repeating: .init(), count: 21)).problems().isEmpty)
+    }
+
+    @Test func resolvesDirectoriesAgainstTheBase() {
+        let w = Workflow(name: "x", steps: [.init(), .init(directory: "api"), .init(directory: "/abs"), .init(directory: "../up")])
+        #expect(w.resolved(base: "/repo").steps.map(\.directory) == ["/repo", "/repo/api", "/abs", "/up"])
+    }
+
+    @Test func relativePaths() {
+        #expect(WorkflowLibrary.relativePath("/repo", to: "/repo") == ".")
+        #expect(WorkflowLibrary.relativePath("/repo/a/b", to: "/repo") == "a/b")
+        #expect(WorkflowLibrary.relativePath("/repository", to: "/repo") == "/repository")
+        #expect(WorkflowLibrary.relativePath("/x", to: nil) == "/x")
+    }
+
+    @Test func saveListFindRunAndShadowing() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("relay-wf-\(UUID().uuidString)")
+        let repo = base.appendingPathComponent("repo")
+        let personal = base.appendingPathComponent("personal")
+        try fm.createDirectory(at: repo.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: repo.appendingPathComponent("packages/api"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let env = ["RELAY_WORKFLOWS": personal.path]
+
+        // Found from a nested folder.
+        let root = WorkflowLibrary.projectRoot(for: repo.appendingPathComponent("packages/api").path)
+        #expect(root.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path } == repo.resolvingSymlinksInPath().path)
+
+        let dev = Workflow(name: "Dev Loop", description: "server + agent",
+                           steps: [.init(title: "server", command: "npm run dev"),
+                                   .init(title: "agent", directory: "packages/api", command: "claude", focus: true)])
+        let file = try WorkflowLibrary.save(dev, scope: .project, projectRoot: repo.path, replace: false, environment: env)
+        #expect(file.lastPathComponent == "dev-loop.json")
+        #expect(throws: WorkflowError.self) {
+            try WorkflowLibrary.save(dev, scope: .project, projectRoot: repo.path, replace: false, environment: env)
+        }
+        try WorkflowLibrary.save(dev, scope: .project, projectRoot: repo.path, replace: true, environment: env)
+
+        // A personal workflow with the same name is hidden by the project one.
+        try WorkflowLibrary.save(Workflow(name: "dev-loop", steps: [.init()]), scope: .personal,
+                                 projectRoot: nil, replace: false, environment: env)
+        try WorkflowLibrary.save(Workflow(name: "notes", steps: [.init(command: "vim")]), scope: .personal,
+                                 projectRoot: nil, replace: false, environment: env)
+        let entries = WorkflowLibrary.entries(projectRoot: repo.path, environment: env)
+        #expect(entries.map(\.name) == ["dev-loop", "notes"])
+        #expect(entries.map(\.scope) == [.project, .personal])
+        #expect(entries[0].stepCount == 2)
+
+        let entry = try #require(WorkflowLibrary.find("Dev Loop", projectRoot: repo.path, environment: env))
+        let loaded = try WorkflowLibrary.read(URL(fileURLWithPath: entry.path))
+        let resolved = loaded.resolved(base: WorkflowLibrary.base(for: entry, runFrom: "/elsewhere"))
+        #expect(resolved.steps.map(\.directory) == [repo.path, repo.path + "/packages/api"])
+
+        // Saving to a project needs a project.
+        #expect(throws: WorkflowError.self) {
+            try WorkflowLibrary.save(dev, scope: .project, projectRoot: nil, replace: false, environment: env)
+        }
+    }
+
+    @Test func brokenFilesAreListedWithTheirProblem() throws {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("relay-wf-bad-\(UUID().uuidString)")
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        try "{ \"name\": \"x\" }".write(to: dir.appendingPathComponent("broken.json"), atomically: true, encoding: .utf8)
+        let entries = WorkflowLibrary.entries(projectRoot: nil, environment: ["RELAY_WORKFLOWS": dir.path])
+        #expect(entries.count == 1)
+        #expect(entries[0].problem?.contains("steps") == true)
+    }
+}
+
+@Suite struct FolderTests {
+    @Test func namesAreCleanAndUnique() {
+        let existing = [Folder(name: "api"), Folder(name: "API 2")]
+        #expect(Folders.newName(requested: "  Web\nApp ", directory: nil, existing: existing) == "Web App")
+        #expect(Folders.newName(requested: "Api", directory: nil, existing: existing) == "Api 3")
+        #expect(Folders.newName(requested: nil, directory: "/src/shop", existing: existing) == "shop")
+        #expect(Folders.newName(requested: "", directory: nil, existing: []) == "Folder")
+        #expect(Folders.cleanName(String(repeating: "x", count: 99)).count == 40)
+    }
+
+    @Test func findsByNameOrIdPrefix() {
+        let f = Folder(name: "Backend")
+        #expect(Folders.find("backend", in: [f]) == f)
+        #expect(Folders.find(String(f.id.uuidString.prefix(6)), in: [f]) == f)
+        #expect(Folders.find("abc", in: [f]) == nil)
+    }
+
+    @Test func roundTripsAndSurvivesBadData() {
+        let folders = [Folder(name: "a", directory: "/x", isExpanded: false), Folder(name: "b")]
+        #expect(Folders.decode(Folders.encode(folders)) == folders)
+        #expect(Folders.decode(Data("nonsense".utf8)).isEmpty)
+        #expect(Folders.decode(nil).isEmpty)
+    }
+}

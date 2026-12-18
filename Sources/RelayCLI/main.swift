@@ -1,0 +1,144 @@
+// `relay`: the command-line side of Relay. Installed inside the app at
+// Contents/Helpers/relay and put on PATH for every Relay session.
+import Foundation
+import RelayCore
+
+func fail(_ message: String, code: Int32 = 1) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(code)
+}
+
+func printJSON<T: Encodable>(_ value: T) {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+    if let data = try? encoder.encode(value) { print(String(decoding: data, as: UTF8.self)) }
+}
+
+let environment = ProcessInfo.processInfo.environment
+let socketPath = ControlSocket.path(environment: environment)
+
+func call(_ request: ControlRequest) -> ControlResponse {
+    do {
+        let response = try ControlSocket.send(request, to: socketPath)
+        if !response.ok { fail("relay: \(response.error ?? "failed")") }
+        return response
+    } catch {
+        fail("relay: \(error)")
+    }
+}
+
+let cwd = FileManager.default.currentDirectoryPath
+let projectRoot = WorkflowLibrary.projectRoot(for: cwd)
+
+let action: CLIAction
+do {
+    action = try CommandLineParser.parse(Array(CommandLine.arguments.dropFirst()), environment: environment)
+} catch {
+    fail("\(error)\n\nRun `relay help` for usage.", code: 2)
+}
+
+switch action {
+case .help:
+    print(CommandLineParser.usage)
+
+case .version:
+    print("relay \(RelayVersion.current)")
+
+case .request(let request, let json):
+    let response = call(request)
+    if json { printJSON(response); exit(0) }
+    switch request.command {
+    case .new:
+        if let s = response.session { print(s.id) }
+    case .list:
+        print(CommandLineParser.table(response.sessions ?? []))
+    case .read:
+        print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
+    case .send, .focus, .notify, .run:
+        break
+    case .folders:
+        let folders = response.folders ?? []
+        if folders.isEmpty { print("No folders. Create one with `relay folder new NAME`.") }
+        for f in folders { print("\(f.name)\t\(f.directory ?? "-")") }
+    case .newFolder:
+        if let f = response.folders?.first { print("folder \(f.name)" + (f.directory.map { " → \($0)" } ?? "")) }
+    case .removeFolder:
+        if let f = response.folders?.first { print("removed folder \(f.name) (its sessions stay open)") }
+    case .close:
+        if let s = response.session { print("closed \(s.id)") }
+    }
+
+case .workflowHelp:
+    print(CommandLineParser.workflowUsage)
+
+case .workflowList(let json):
+    let entries = WorkflowLibrary.entries(projectRoot: projectRoot)
+    if json { printJSON(entries); exit(0) }
+    if entries.isEmpty {
+        print("No workflows yet. Save running sessions with `relay workflow save NAME --sessions 1,2`,")
+        print("or write .relay/workflows/NAME.json (see `relay workflow help`).")
+    }
+    for e in entries {
+        let steps = e.stepCount == 1 ? "1 step" : "\(e.stepCount) steps"
+        let note = e.problem.map { "  ⚠ \($0)" } ?? (e.description.map { "  \($0)" } ?? "")
+        print("\(e.name)\t\(e.scope.rawValue)\t\(steps)\(note)")
+    }
+
+case .workflowShow(let name):
+    guard let entry = WorkflowLibrary.find(name, projectRoot: projectRoot) else { fail("relay: no workflow named \(name)") }
+    print("# \(entry.path)")
+    print((try? String(contentsOfFile: entry.path, encoding: .utf8)) ?? "")
+
+case .workflowRemove(let name):
+    guard let entry = WorkflowLibrary.find(name, projectRoot: projectRoot) else { fail("relay: no workflow named \(name)") }
+    do { try FileManager.default.removeItem(atPath: entry.path) } catch { fail("relay: \(error.localizedDescription)") }
+    print("removed \(entry.scope.rawValue) workflow \(entry.name)")
+
+case .workflowRun(let name, let focus, let folder):
+    guard let entry = WorkflowLibrary.find(name, projectRoot: projectRoot) else { fail("relay: no workflow named \(name)") }
+    let workflow: Workflow
+    do { workflow = try WorkflowLibrary.read(URL(fileURLWithPath: entry.path)) } catch { fail("relay: \(error)") }
+    if let problem = workflow.problems().first { fail("relay: cannot run \(entry.name): \(problem)") }
+    let resolved = workflow.resolved(base: WorkflowLibrary.base(for: entry, runFrom: cwd))
+    let response = call(ControlRequest(command: .run, focus: focus, parent: environment["RELAY_SESSION_ID"],
+                                       workflow: resolved, folder: folder))
+    print(response.text ?? "started \(entry.name)")
+
+case .workflowSave(let name, let keys, let scope, let description, let replace):
+    let sessions = call(ControlRequest(command: .list)).sessions ?? []
+    var steps: [Workflow.Step] = []
+    for key in keys {
+        guard let info = sessions.first(where: { $0.id == key.lowercased() || String($0.number) == key }) else {
+            fail("relay workflow save: no session \(key) (see relay list)")
+        }
+        let directory = info.directory.map { WorkflowLibrary.relativePath($0, to: projectRoot) }
+        steps.append(Workflow.Step(title: info.title, directory: directory == "." ? nil : directory, command: info.command))
+    }
+    let workflow = Workflow(name: name, description: description, steps: steps)
+    let target = scope ?? (projectRoot == nil ? .personal : .project)
+    do {
+        let file = try WorkflowLibrary.save(workflow, scope: target, projectRoot: projectRoot, replace: replace)
+        print("saved \(target.rawValue) workflow \(Git.slug(name)) (\(steps.count) steps) to \(file.path)")
+    } catch {
+        fail("relay: \(error)")
+    }
+
+case .wait(let session, let timeout, let json):
+    let started = Date()
+    // Give a just-typed command a moment to start before judging "idle".
+    Thread.sleep(forTimeInterval: 0.6)
+    while true {
+        let response = call(ControlRequest(command: .list))
+        guard let info = response.sessions?.first(where: { $0.id == session || String($0.number) == session }) else {
+            fail("relay wait: no session \(session) (it may have been closed)")
+        }
+        if !info.isBusy {
+            if json { printJSON(info) } else { print("\(info.state)\t\(info.detail)") }
+            exit(info.state == "exited" ? 0 : info.lastExitCode ?? 0)
+        }
+        if let timeout, Date().timeIntervalSince(started) > timeout {
+            fail("relay wait: timed out after \(Int(timeout))s (session is still \(info.state))", code: 124)
+        }
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+}

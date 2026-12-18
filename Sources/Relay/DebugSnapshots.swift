@@ -1,4 +1,5 @@
 import AppKit
+import RelayCore
 
 /// A self-check used during development: when `RELAY_SNAPSHOT_DIR` is set,
 /// Relay runs a short scripted tour (a plain session, a pretend agent, a
@@ -28,11 +29,17 @@ enum DebugSnapshots {
         let steps: [(Double, () -> Void)] = [
             (3.5, { store.selected?.focusedPane?.send(command: "ls; git status --short | head -5; false") }),
             (2.0, { save(window, out, "1-shell") }),
-            (0.1, { store.newSession(in: repo, command: "PATH=\(fake.path):$PATH codex") }),
+            (0.1, {
+                let folder = store.createFolder(name: "web app", directory: repo)
+                store.newSession(command: "PATH=\(fake.path):$PATH codex", folder: .folder(folder.id))
+                // As an agent would: `relay new --folder agents -t "dev server" -- …`
+                _ = store.handle(ControlRequest(command: .new, directory: repo, title: "dev server",
+                                                text: "echo serving on :3000", focus: false, folder: "agents"))
+            }),
             (2.0, { save(window, out, "2-agent-working") }),
-            (0.1, { store.select(index: 0) }),
+            (0.1, { store.select(index: store.sessions.count - 1) }),
             (8.0, { save(window, out, "3-agent-waiting-sidebar") }),
-            (0.1, { store.select(index: 1); store.splitFocused(.horizontal) }),
+            (0.1, { store.select(index: 0); store.splitFocused(.horizontal) }),
             (2.5, { window.toggleInspector() }),
             (1.5, { save(window, out, "4-split-inspector") }),
             (0.1, { window.showPalette() }),

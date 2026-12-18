@@ -49,13 +49,30 @@ final class AppEnvironment {
         }
     }
 
-    func environmentForShell() -> [String] {
-        ShellIntegration.environment(
+    /// `Relay.app/Contents/Helpers`, which holds the `relay` command.
+    let helpersDirectory: String? = {
+        let dir = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers").path
+        return FileManager.default.isExecutableFile(atPath: dir + "/relay") ? dir : nil
+    }()
+
+    /// The environment for a pane's shell. `sessionID` lets `relay` inside
+    /// the session know which session it is running in.
+    func environmentForShell(sessionID: String?, socketPath: String?) -> [String] {
+        var env = ShellIntegration.environment(
             base: ProcessInfo.processInfo.environment,
             shell: shell,
             integrationDirectory: integrationDirectory,
             loginPath: nil // the login shell sets PATH itself
-        ).map { "\($0.key)=\($0.value)" }
+        )
+        if let sessionID { env["RELAY_SESSION_ID"] = sessionID }
+        if let socketPath { env["RELAY_SOCKET"] = socketPath }
+        // Appended, so `relay` never shadows a tool the user already has.
+        // macOS's path_helper keeps existing entries when the login shell
+        // rebuilds PATH.
+        if let helpersDirectory {
+            env["PATH"] = (env["PATH"].map { $0 + ":" } ?? "") + helpersDirectory
+        }
+        return env.map { "\($0.key)=\($0.value)" }
     }
 
     static func agents(onPath path: String) -> [Agent] {

@@ -6,6 +6,8 @@ let package = Package(
     platforms: [.macOS(.v15)],
     products: [
         .executable(name: "Relay", targets: ["Relay"]),
+        // Installed in the app as Contents/Helpers/relay.
+        .executable(name: "RelayCLI", targets: ["RelayCLI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.6"),
@@ -21,6 +23,7 @@ let package = Package(
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),
+        .executableTarget(name: "RelayCLI", dependencies: ["RelayCore"]),
         .testTarget(name: "RelayCoreTests", dependencies: ["RelayCore"]),
     ]
 )
