@@ -308,3 +308,48 @@ import Testing
         #expect(tracker.activity == .idle)
     }
 }
+
+@Suite struct SessionArchiveTests {
+    func snapshot(_ text: String, command: String? = nil) -> SessionSnapshot {
+        SessionSnapshot(title: "t", directory: "/x", launchCommand: command, folderID: nil, openedBy: nil,
+                        worktree: nil, scrollback: text, wasSelected: false)
+    }
+
+    @Test func trimsToLimits() {
+        let long = (1...1500).map { "line \($0)" }.joined(separator: "\n")
+        let many = Array(repeating: snapshot(long), count: 60)
+        let archive = SessionArchive(sessions: many)
+        #expect(archive.sessions.count == SessionArchive.maximumSessions)
+        #expect(archive.sessions[0].scrollback.split(separator: "\n").count == SessionArchive.maximumLines)
+        #expect(archive.sessions[0].scrollback.hasSuffix("line 1500"))
+    }
+
+    @Test func savesOwnerOnlyAndLoadsBack() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-archive-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let archive = SessionArchive(sessions: [snapshot("hello", command: "npm run dev")])
+        try archive.save(to: url)
+        let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
+        #expect(SessionArchive.load(from: url)?.sessions == archive.sessions)
+    }
+
+    @Test func damagedOrNewerFilesAreIgnored() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-archive-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data("{oops".utf8).write(to: url)
+        #expect(SessionArchive.load(from: url) == nil)
+        try Data(#"{"version":99,"savedAt":0,"sessions":[]}"#.utf8).write(to: url)
+        #expect(SessionArchive.load(from: url) == nil)
+        #expect(SessionArchive.load(from: url.appendingPathExtension("missing")) == nil)
+    }
+
+    @Test func bannerStripsControlCodesAndNamesTheCommand() {
+        let evil = "ok\u{1B}]52;c;ZXZpbA==\u{07}\u{1B}[2J done"
+        let banner = SessionArchive.restoredBanner(snapshot(evil, command: "npm run dev"), savedAt: Date())
+        #expect(!banner.contains("\u{07}"))
+        #expect(banner.contains("was running: npm run dev"))
+        // Only Relay's own dim/reset codes remain.
+        #expect(banner.components(separatedBy: "\u{1B}[").count - 1 == 4)
+    }
+}

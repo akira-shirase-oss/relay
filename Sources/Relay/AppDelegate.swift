@@ -26,7 +26,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windowController.showWindow(nil)
         // An optional directory argument opens the first session there.
         let args = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-        store.newSession(in: args.first.map { ($0 as NSString).expandingTildeInPath })
+        let restored = args.isEmpty ? store.restoreArchive() : 0
+        if restored == 0 { store.newSession(in: args.first.map { ($0 as NSString).expandingTildeInPath }) }
         NSApp.activate()
         DebugSnapshots.runIfRequested(store: store, window: windowController)
     }
@@ -46,6 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationWillTerminate(_ notification: Notification) {
         controlServer?.stop()
+        store.saveArchive()
         for session in store.sessions { for pane in session.panes { pane.terminate() } }
     }
 
@@ -61,6 +63,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
     @objc func closeSession(_ sender: Any?) { if let s = store.selected { store.close(s) } }
     @objc func zoomPane(_ sender: Any?) { store.toggleZoom() }
+    @objc func runAgain(_ sender: Any?) { if let s = store.selected { store.runAgain(s) } }
+    @objc func toggleRestore(_ sender: Any?) { store.restoreEnabled.toggle() }
     @objc func closeFinishedSessions(_ sender: Any?) { store.closeFinished() }
     @objc func toggleInspector(_ sender: Any?) { windowController.toggleInspector() }
     @objc func toggleRelaySidebar(_ sender: Any?) { windowController.toggleSidebar() }
@@ -81,6 +85,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(toggleRestore(_:)):
+            item.state = store.restoreEnabled ? .on : .off
+            return true
+        case #selector(runAgain(_:)):
+            if let command = store.selected?.launchCommand {
+                item.title = "Run Again: " + (command.count > 30 ? String(command.prefix(29)) + "…" : command)
+                return true
+            }
+            item.title = "Run Again"
+            return false
         case #selector(zoomPane(_:)):
             item.title = store.selected?.zoomedPaneID == nil ? "Zoom Pane" : "Show All Panes"
             return (store.selected?.panes.count ?? 0) > 1
@@ -106,6 +120,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let app = submenu(main, "Relay")
         app.addItem(withTitle: "About Relay", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         app.addItem(.separator())
+        app.addItem(withTitle: "Restore Sessions at Launch", action: #selector(toggleRestore(_:)), keyEquivalent: "")
+        app.addItem(.separator())
         let services = NSMenu()
         app.addItem(withTitle: "Services", action: nil, keyEquivalent: "").submenu = services
         NSApp.servicesMenu = services
@@ -123,6 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         item(shell, "Split Right", #selector(splitRight(_:)), "d")
         item(shell, "Split Down", #selector(splitDown(_:)), "d", [.command, .shift])
         item(shell, "Zoom Pane", #selector(zoomPane(_:)), "\r", [.command, .shift])
+        item(shell, "Run Again", #selector(runAgain(_:)), "r", [.command, .shift])
         shell.addItem(.separator())
         item(shell, "Close Pane", #selector(closePane(_:)), "w")
         item(shell, "Close Session", #selector(closeSession(_:)), "w", [.command, .shift])

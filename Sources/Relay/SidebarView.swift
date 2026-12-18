@@ -171,6 +171,11 @@ struct SidebarView: View {
         .simultaneousGesture(TapGesture(count: 2).onEnded { onOpenFullScreen(session.id) })
         .contextMenu {
             Button("Open Full Screen") { onOpenFullScreen(session.id) }
+            if let command = session.launchCommand {
+                Button("Run Again: \(command.count > 30 ? String(command.prefix(29)) + "…" : command)") {
+                    store.runAgain(session)
+                }
+            }
             Button("Rename…") { draftTitle = session.title; renaming = .session(session.id) }
             Menu("Move to Folder") {
                 ForEach(store.folders) { folder in

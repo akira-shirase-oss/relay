@@ -74,7 +74,9 @@ final class Pane: Identifiable {
 
     /// Starts the user's login shell in `directory`. If `command` is given
     /// it is typed into the shell once the first prompt is ready.
-    func start(in directory: String?, command: String? = nil, sessionID: String? = nil) {
+    func start(in directory: String?, command: String? = nil, sessionID: String? = nil, preamble: String? = nil) {
+        // Restored output goes in before the shell prints its first prompt.
+        if let preamble { terminal.feed(text: preamble) }
         let env = AppEnvironment.shared
         let shellName = URL(fileURLWithPath: env.shell).lastPathComponent
         let cwd = directory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? NSHomeDirectory()

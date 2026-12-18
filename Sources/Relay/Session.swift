@@ -169,6 +169,7 @@ final class SessionStore {
     @ObservationIgnored var onEmpty: (() -> Void)?
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
     @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var ticks = 0
 
     var selected: Session? { sessions.first { $0.id == selectedID } }
 
@@ -184,7 +185,7 @@ final class SessionStore {
     @discardableResult
     func newSession(in directory: String? = nil, command: String? = nil, title: String? = nil,
                     worktree: String? = nil, openedBy: String? = nil, select shouldSelect: Bool = true,
-                    folder: FolderChoice = .sameAsSelected) -> Session {
+                    folder: FolderChoice = .sameAsSelected, preamble: String? = nil) -> Session {
         let folderID: Folder.ID? = switch folder {
         case .sameAsSelected: selected?.folderID
         case .none: nil
@@ -209,7 +210,8 @@ final class SessionStore {
         let index = selected.flatMap { s in sessions.firstIndex { $0.id == s.id } }.map { $0 + 1 } ?? sessions.count
         sessions.insert(session, at: index)
         reorder()
-        pane.start(in: directory ?? selected?.focusedPane?.directory, command: command, sessionID: session.shortID)
+        pane.start(in: directory ?? selected?.focusedPane?.directory, command: command, sessionID: session.shortID,
+                   preamble: preamble)
         if let directory = directory ?? selected?.focusedPane?.directory { Recents.add(directory) }
         if shouldSelect { select(session.id) } else { updateBadge() }
         return session
@@ -385,6 +387,8 @@ final class SessionStore {
 
     private func tick() {
         let now = Date()
+        ticks += 1
+        if ticks % 60 == 0 { saveArchive() } // at most a minute lost if Relay crashes
         for pane in sessions.flatMap(\.panes) { pane.tick(now) }
         updateBadge()
     }
@@ -412,6 +416,67 @@ enum Recents {
         var list = directories.filter { $0.lowercased() != path.lowercased() }
         list.insert(path, at: 0)
         AppDefaults.shared.set(Array(list.prefix(12)), forKey: key)
+    }
+}
+
+// MARK: - Restoring sessions between launches
+
+extension SessionStore {
+    /// `~/Library/Application Support/Relay/sessions.json`. Automated runs
+    /// use `RELAY_STATE_DIR`, or save nothing.
+    static let archiveURL: URL? = {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["RELAY_STATE_DIR"] { return URL(fileURLWithPath: dir).appendingPathComponent("sessions.json") }
+        if AppDefaults.isTestRun { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Relay/sessions.json")
+    }()
+
+    var restoreEnabled: Bool {
+        get { AppDefaults.shared.object(forKey: "restoreSessions") as? Bool ?? true }
+        set {
+            AppDefaults.shared.set(newValue, forKey: "restoreSessions")
+            if !newValue, let url = Self.archiveURL { try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    func saveArchive() {
+        guard restoreEnabled, let url = Self.archiveURL else { return }
+        let snapshots = sessions.map { session in
+            SessionSnapshot(title: session.customTitle, directory: session.focusedPane?.directory,
+                            launchCommand: session.launchCommand, folderID: session.folderID,
+                            openedBy: session.openedBy, worktree: session.worktree,
+                            scrollback: session.focusedPane?.screenText(lines: SessionArchive.maximumLines) ?? "",
+                            wasSelected: session.id == selectedID)
+        }
+        do { try SessionArchive(sessions: snapshots).save(to: url) } catch { NSLog("Relay: could not save sessions: \(error)") }
+    }
+
+    /// Reopens the sessions saved at the last quit. Returns how many.
+    @discardableResult
+    func restoreArchive() -> Int {
+        guard restoreEnabled, let url = Self.archiveURL, let archive = SessionArchive.load(from: url),
+              !archive.sessions.isEmpty else { return 0 }
+        var toSelect: Session?
+        for snapshot in archive.sessions {
+            let folder: FolderChoice = snapshot.folderID.map { id in folders.contains { $0.id == id } ? .folder(id) : .none } ?? .none
+            let directory = snapshot.directory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+            let session = newSession(in: directory, command: nil, title: snapshot.title, worktree: snapshot.worktree,
+                                     openedBy: snapshot.openedBy, select: false, folder: folder,
+                                     preamble: SessionArchive.restoredBanner(snapshot, savedAt: archive.savedAt))
+            session.launchCommand = snapshot.launchCommand
+            session.isUnseen = false
+            if snapshot.wasSelected || toSelect == nil { toSelect = session }
+        }
+        if let toSelect { select(toSelect.id) }
+        updateBadge()
+        return archive.sessions.count
+    }
+
+    /// Types the command the selected session was first opened with.
+    func runAgain(_ session: Session) {
+        guard let command = session.launchCommand, let pane = session.focusedPane else { return }
+        pane.send(command: command)
     }
 }
 
