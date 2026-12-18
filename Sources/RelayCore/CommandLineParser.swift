@@ -79,6 +79,7 @@ public enum CommandLineParser {
           also types it into a recipient that is waiting for input.
       relay inbox [--peek]           your unread messages (marks them read)
       relay peers                    the sessions in your folder: agent, state
+      relay review                   finished agent work waiting in the Review inbox
       relay status working|waiting|done [REASON...]
           Report this session's agent status (exact, instead of Relay's guess).
       relay hooks install claude|codex [--write]
@@ -263,6 +264,9 @@ public enum CommandLineParser {
         case "peers", "team":
             guard let here else { throw CLIUsageError(message: "relay peers: run it inside a Relay session") }
             return .request(ControlRequest(command: .peers, session: here), json: args.contains("--json"))
+
+        case "review", "inbox-review":
+            return .request(ControlRequest(command: .review), json: false)
 
         case "flags":
             guard let agent = args.popFirst() else { throw CLIUsageError(message: "relay flags AGENT") }

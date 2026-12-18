@@ -14,6 +14,7 @@ struct SidebarView: View {
     var onStartAgentIsolated: (Agent, String?) -> Void = { _, _ in }
     var onRunWorkflow: (WorkflowLibrary.Entry, String?) -> Void = { _, _ in }
     var onExportTranscript: () -> Void = {}
+    var onOpenReview: () -> Void = {}
 
     private enum Renaming: Equatable { case session(Session.ID), folder(Folder.ID) }
     @State private var renaming: Renaming?
@@ -366,6 +367,13 @@ struct SidebarView: View {
                         }
                     }
                 Spacer()
+                if !store.review.open.isEmpty {
+                    Button(action: onOpenReview) {
+                        Label("\(store.review.open.count)", systemImage: "tray.full")
+                    }
+                    .labelStyle(.titleAndIcon)
+                    .help("\(store.review.open.count) piece(s) of agent work to review (⌥⌘R)")
+                }
                 Button(action: onOpenLauncher) { Label("Start agent", systemImage: "command") }
                     .labelStyle(.titleAndIcon)
                     .lineLimit(1)

@@ -16,6 +16,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         /// A Claude tool request to decide (PreToolUse); the flags an agent
         /// starts with under the current Agent Permissions mode.
         case permission, flags
+        /// The Review inbox listing.
+        case review
     }
 
     public var command: Command

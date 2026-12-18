@@ -191,9 +191,13 @@ final class SessionStore {
     @ObservationIgnored var onLayoutChange: ((Session) -> Void)?
     @ObservationIgnored var onEmpty: (() -> Void)?
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
+    @ObservationIgnored var onReviewItem: ((ReviewItem) -> Void)?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var nextNumber = 0
+    /// The Review inbox (PRD 1).
+    var review: ReviewQueue = SessionStore.loadReview()
+    @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
     /// Folder boards, by folder id ("unfiled" for sessions outside folders).
     var boards: [String: Board] = [:]
 
@@ -409,6 +413,7 @@ final class SessionStore {
             guard let self, let pane else { return }
             self.post(effects, from: pane)
         }
+        pane.onTurnEnded = { [weak self] pane in self?.turnEnded(in: pane) }
         pane.onCommandFinished = { [weak self] pane in
             if let directory = pane.directory { Recents.add(directory) }
             self?.onCommandFinished?(pane)
@@ -732,6 +737,9 @@ extension SessionStore {
         case .share, .board, .message, .inbox, .peers, .context:
             return handleTeam(request)
 
+        case .review:
+            return ControlResponse(text: review.listing())
+
         case .flags:
             // Sandboxes start agents with their own flags; this is the Mac.
             return ControlResponse(text: permissionMode.flags(for: request.text ?? "").joined(separator: " "))
@@ -931,5 +939,100 @@ extension SessionStore {
         default:
             return .failure("not a team command")
         }
+    }
+}
+
+// MARK: - Review inbox
+
+extension SessionStore {
+    static var reviewURL: URL? {
+        let env = ProcessInfo.processInfo.environment
+        if let dir = env["RELAY_STATE_DIR"] { return URL(fileURLWithPath: dir).appendingPathComponent("review.json") }
+        if AppDefaults.isTestRun { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Relay/review.json")
+    }
+
+    static func loadReview() -> ReviewQueue {
+        guard let url = reviewURL, let data = try? Data(contentsOf: url),
+              let queue = try? JSONDecoder().decode(ReviewQueue.self, from: data) else { return ReviewQueue() }
+        return queue
+    }
+
+    func saveReview() {
+        guard let url = Self.reviewURL, let data = try? JSONEncoder().encode(review) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// An agent ended a turn: record what it changed (debounced 1.5 s, git
+    /// off the main thread).
+    func turnEnded(in pane: Pane) {
+        guard let session = sessions.first(where: { $0.panes.contains { $0.id == pane.id } }),
+              let directory = pane.directory else { return }
+        reviewTasks[session.id]?.cancel()
+        let sessionID = session.shortID, title = session.title, worktree = session.worktree
+        let agent = pane.blocks.last?.agent?.name, summary = pane.lastReply
+        reviewTasks[session.id] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            let git = Git()
+            guard let root = await git.repositoryRoot(for: directory),
+                  let files = try? await git.changes(in: root) else { return }
+            let branch = await git.branch(in: root)
+            guard let self, !Task.isCancelled else { return }
+            if let item = self.review.record(sessionID: sessionID, sessionTitle: title, agent: agent, directory: root,
+                                             worktree: worktree, branch: branch, files: files, summary: summary, at: Date()) {
+                self.onReviewItem?(item)
+            }
+            self.saveReview()
+        }
+    }
+
+    func session(forReview item: ReviewItem) -> Session? { sessions.first { $0.shortID == item.sessionID } }
+
+    func resolveReview(_ item: ReviewItem, as state: ReviewItem.State) {
+        review.resolve(item.id, as: state)
+        saveReview()
+    }
+
+    /// Commits the item's directory with `message` (git add -A, then commit).
+    func commitReview(_ item: ReviewItem, message: String) async throws -> String {
+        let git = Git()
+        _ = try await git.run(["add", "-A"], in: item.directory)
+        _ = try await git.run(["commit", "-m", message], in: item.directory)
+        resolveReview(item, as: .committed)
+        return "Committed \(item.files.count) file(s) in \(ActivityTracker.shortPath(item.directory))."
+    }
+
+    /// Sets the changes aside with git stash (recoverable), or removes a
+    /// Relay worktree.
+    func discardReview(_ item: ReviewItem) async throws -> String {
+        let git = Git()
+        if let worktree = item.worktree {
+            let info = try await git.worktreeInfo(worktree)
+            session(forReview: item).map { close($0) }
+            try await git.discardWorktree(info)
+            resolveReview(item, as: .discarded)
+            return "Removed the worktree and its branch \(info.branch)."
+        }
+        _ = try await git.run(["stash", "push", "--include-untracked", "-m", "Relay: discarded \(item.sessionTitle) work"], in: item.directory)
+        resolveReview(item, as: .discarded)
+        return "Set aside with git stash (recover it with git stash pop in \(ActivityTracker.shortPath(item.directory)))."
+    }
+
+    func mergeReview(_ item: ReviewItem) async throws -> String {
+        guard let worktree = item.worktree else { throw GitError(message: "Merge applies to work in a Relay worktree.") }
+        let git = Git()
+        let message = try await git.mergeWorktree(try await git.worktreeInfo(worktree))
+        resolveReview(item, as: .merged)
+        return message
+    }
+
+    func sendBack(_ item: ReviewItem, comment: String) {
+        guard let pane = session(forReview: item)?.focusedPane, !comment.isEmpty else { return }
+        pane.send(command: comment)
+        resolveReview(item, as: .sentBack)
     }
 }

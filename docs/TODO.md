@@ -3,9 +3,10 @@
 Status: [ ] not started · [~] in progress · [x] done (with the version it shipped in)
 
 ## 0.5.0: trust what agents did
-- [ ] 1. Review inbox: queue model + tests; detect finished work on turn end;
-      Inbox view (list, diff, actions); Merge/Commit/Discard/Send back;
-      `relay review`; end-to-end run; release
+- [x] 1. Review inbox (0.5.0): queue model + tests; detect finished work on
+      turn end; Inbox view (list, diff, actions); Merge / Commit / Set aside
+      (git stash, recoverable) / Send back / Dismiss; `relay review`;
+      end-to-end run (create, update, clear after commit); released
 - [ ] 2. Collision guard: edit ledger + claims (core, tests); PostToolUse
       feed; warnings (notification, avatar, board); `relay claim/release/claims`;
       claims in the permission decision; end-to-end run; release

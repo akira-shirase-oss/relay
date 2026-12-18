@@ -81,7 +81,7 @@ struct InspectorView: View {
             if newTab == .changes { changes.refresh(directory: pane?.directory) }
         }
         .sheet(item: $openDiff) { file in
-            DiffSheet(file: file, model: changes) { openDiff = nil }
+            DiffSheet(file: file, load: { await changes.diff(for: file) }) { openDiff = nil }
         }
     }
 
@@ -318,9 +318,9 @@ enum DiffColors {
 }
 
 /// A read-only, coloured diff for one file.
-private struct DiffSheet: View {
+struct DiffSheet: View {
     let file: FileChange
-    let model: ChangesModel
+    let load: () async -> String
     let close: () -> Void
     @State private var text: String?
 
@@ -347,7 +347,7 @@ private struct DiffSheet: View {
             .background(Color(nsColor: Theme.background))
         }
         .frame(minWidth: 640, idealWidth: 820, minHeight: 420, idealHeight: 620)
-        .task { text = await model.diff(for: file) }
+        .task { text = await load() }
     }
 
     /// Colours a unified diff. Very large diffs are cut to stay responsive.

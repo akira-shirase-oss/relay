@@ -62,6 +62,8 @@ case .request(let request, let json):
         if let flags = response.text, !flags.isEmpty { print(flags) }
     case .permission:
         break
+    case .review:
+        print(response.text ?? "")
     case .key:
         break
     case .message, .board, .inbox, .peers, .context:

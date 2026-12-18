@@ -922,3 +922,55 @@ import Testing
         #expect(!PermissionPolicy.isInside("/tmp/proj-other/a", "/tmp/proj"), "a sibling with the same prefix is outside")
     }
 }
+
+@Suite struct ReviewQueueTests {
+    let files = [FileChange(path: "a.ts", added: 3, removed: 1, kind: .modified)]
+
+    @Test func oneOpenItemPerSessionAndDirectory() {
+        var q = ReviewQueue()
+        let first = q.record(sessionID: "s1", sessionTitle: "Claude", agent: "Claude Code", directory: "/r",
+                             worktree: nil, branch: "main", files: files, summary: "Did A", at: Date(timeIntervalSince1970: 1))
+        let second = q.record(sessionID: "s1", sessionTitle: "Claude", agent: "Claude Code", directory: "/r",
+                              worktree: nil, branch: "main", files: files + [FileChange(path: "b.ts", added: 1, removed: 0, kind: .added)],
+                              summary: "Did B", at: Date(timeIntervalSince1970: 2))
+        #expect(first?.id == second?.id, "a second turn updates the same item")
+        #expect(q.open.count == 1 && q.open[0].files.count == 2 && q.open[0].summary == "Did B")
+        q.record(sessionID: "s2", sessionTitle: "Codex", agent: "Codex", directory: "/r", worktree: nil, branch: nil,
+                 files: files, summary: nil, at: Date(timeIntervalSince1970: 3))
+        #expect(q.open.map(\.sessionID) == ["s2", "s1"], "newest first")
+    }
+
+    @Test func aTurnWithNoChangesClearsTheStaleItem() {
+        var q = ReviewQueue()
+        q.record(sessionID: "s", sessionTitle: "t", agent: nil, directory: "/r", worktree: nil, branch: nil, files: files, summary: nil, at: Date())
+        #expect(q.record(sessionID: "s", sessionTitle: "t", agent: nil, directory: "/r", worktree: nil, branch: nil, files: [], summary: nil, at: Date()) == nil)
+        #expect(q.open.isEmpty)
+    }
+
+    @Test func resolvingAndSendingBack() throws {
+        var q = ReviewQueue()
+        let recorded = q.record(sessionID: "s", sessionTitle: "t", agent: nil, directory: "/r", worktree: nil, branch: nil, files: files, summary: nil, at: Date())
+        let item = try #require(recorded)
+        q.resolve(item.id, as: .sentBack)
+        #expect(q.open.count == 1, "sent back is still open")
+        #expect(q.listing().contains("sent back"))
+        q.resolve(item.id, as: .merged)
+        #expect(q.open.isEmpty)
+        #expect(q.listing() == "Nothing waiting for review.")
+        // After resolving, the next turn opens a new item.
+        let next = q.record(sessionID: "s", sessionTitle: "t", agent: nil, directory: "/r", worktree: nil, branch: nil, files: files, summary: nil, at: Date())
+        #expect(next?.id != item.id)
+    }
+
+    @Test func checksAndRoundTrip() throws {
+        var q = ReviewQueue()
+        let recorded = q.record(sessionID: "s", sessionTitle: "t", agent: nil, directory: "/r", worktree: "/r.worktrees/x",
+                                         branch: "relay/x", files: files, summary: String(repeating: "x", count: 9_000), at: Date())
+        let item = try #require(recorded)
+        #expect(item.summary?.count == ReviewItem.maximumSummary)
+        q.setChecks(item.id, passed: false, output: "1 failing")
+        #expect(q.listing().contains("checks ×"))
+        let back = try JSONDecoder().decode(ReviewQueue.self, from: JSONEncoder().encode(q))
+        #expect(back == q)
+    }
+}

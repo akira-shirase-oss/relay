@@ -26,15 +26,18 @@ final class ContentViewController: NSViewController {
     /// Panes currently on screen; only these use Metal.
     private var visiblePanes: [Pane] = []
     /// Shows the Overview instead of the selected session.
-    var showsOverview = false { didSet { if showsOverview != oldValue { reload() } } }
+    var showsOverview = false { didSet { if showsOverview != oldValue { if showsOverview { showsReview = false }; reload() } } }
+    var showsReview = false { didSet { if showsReview != oldValue { if showsReview { showsOverview = false }; reload() } } }
     var onOpenFromOverview: ((Session.ID) -> Void)?
 
     func reload(focus: Bool = true) {
         view.subviews.forEach { $0.removeFromSuperview() }
         defer { updateRenderers() }
-        if showsOverview {
+        if showsOverview || showsReview {
             shownSessionID = nil
-            let overview = NSHostingView(rootView: OverviewView(store: store) { [weak self] id in self?.onOpenFromOverview?(id) })
+            let overview: NSView = showsReview
+                ? NSHostingView(rootView: ReviewView(store: store) { [weak self] id in self?.onOpenFromOverview?(id) })
+                : NSHostingView(rootView: OverviewView(store: store) { [weak self] id in self?.onOpenFromOverview?(id) })
             overview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(overview)
             NSLayoutConstraint.activate([
@@ -68,7 +71,7 @@ final class ContentViewController: NSViewController {
     /// Puts on-screen panes on Metal and everything else on Core Text.
     private func updateRenderers() {
         let shown: [Pane]
-        if showsOverview {
+        if showsOverview || showsReview {
             shown = []
         } else if let session = store.selected {
             let zoomed = session.zoomedPaneID.flatMap { id in session.panes.first { $0.id == id } }

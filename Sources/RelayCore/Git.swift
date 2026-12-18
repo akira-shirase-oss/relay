@@ -12,6 +12,7 @@ public struct FileChange: Equatable, Sendable, Identifiable {
 
 public struct GitError: Error, CustomStringConvertible, Sendable {
     public let message: String
+    public init(message: String) { self.message = message }
     public var description: String { message }
 }
 

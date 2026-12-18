@@ -41,7 +41,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             onDiscardWorktree: { [weak self] in self?.discardWorktree(of: $0) },
             onStartAgentIsolated: { [weak self] agent, dir in self?.startAgent(agent, in: dir, isolated: true) },
             onRunWorkflow: { [weak self] entry, dir in self?.runWorkflow(entry, from: dir) },
-            onExportTranscript: { [weak self] in self?.exportTranscript() }))
+            onExportTranscript: { [weak self] in self?.exportTranscript() },
+            onOpenReview: { [weak self] in self?.toggleReview() }))
         let sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
         self.sidebarItem = sidebarItem
         sidebarItem.minimumThickness = 200
@@ -83,6 +84,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         content.onOpenFromOverview = { [weak self] id in
             guard let self else { return }
             self.content.showsOverview = false
+            self.content.showsReview = false
             self.store.select(id)
             self.content.reload()
             self.updateTitle()
@@ -91,6 +93,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             guard let self else { return }
             // Picking a session in the sidebar leaves the Overview.
             if self.content.showsOverview { self.content.showsOverview = false }
+            if self.content.showsReview { self.content.showsReview = false }
             self.content.reload()
             self.updateTitle()
             self.refreshChanges()
@@ -172,6 +175,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     func reloadContent() { content.reload() }
 
     var showsOverview: Bool { content.showsOverview }
+    var showsReview: Bool { content.showsReview }
+
+    /// ⌥⌘R: the Review inbox, or back to the selected session.
+    func toggleReview() {
+        content.showsReview.toggle()
+        window?.title = content.showsReview ? "Review — Relay" : (store.selected.map { "\($0.title) — Relay" } ?? "Relay")
+        if !content.showsReview { focusTerminal() }
+    }
 
     /// ⇧⌘O: every project at a glance, or back to the selected session.
     func toggleOverview() {
@@ -416,10 +427,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     private static let inspectorToggle = NSToolbarItem.Identifier("toggleInspector")
     private static let overviewToggle = NSToolbarItem.Identifier("overview")
+    private static let reviewToggle = NSToolbarItem.Identifier("review")
     private static let newSession = NSToolbarItem.Identifier("newSession")
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, .sidebarTrackingSeparator, Self.newSession, Self.overviewToggle, .flexibleSpace, Self.inspectorToggle]
+        [.toggleSidebar, .sidebarTrackingSeparator, Self.newSession, Self.overviewToggle, Self.reviewToggle, .flexibleSpace, Self.inspectorToggle]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -437,6 +449,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
             item.image = NSImage(systemSymbolName: "sidebar.right", accessibilityDescription: "Inspector")
             item.target = self
             item.action = #selector(inspectorButton)
+        case Self.reviewToggle:
+            item.label = "Review"
+            item.toolTip = "Finished agent work to check (⌥⌘R)"
+            item.image = NSImage(systemSymbolName: "tray.full", accessibilityDescription: "Review")
+            item.target = self
+            item.action = #selector(reviewButton)
         case Self.overviewToggle:
             item.label = "Overview"
             item.toolTip = "All projects at a glance (⇧⌘O)"
@@ -458,4 +476,5 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     @objc private func inspectorButton() { toggleInspector() }
     @objc private func newSessionButton() { store.newSession() }
     @objc private func overviewButton() { toggleOverview() }
+    @objc private func reviewButton() { toggleReview() }
 }

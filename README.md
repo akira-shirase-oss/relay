@@ -39,6 +39,9 @@ sidebar.
   badge (✓ done, ring working, ! needs you, × failed); sessions an agent
   opened with `relay new` sit nested under it and collapse with its ▾ count.
   View ▸ Compact Sidebar (⌥⌘S) shows just the avatars.
+- **Review inbox (⌥⌘R).** Every finished agent turn that changed files lands
+  in one list with the agent's own summary, the files and their diffs, and
+  Merge / Commit / Send back / Set aside (git stash, recoverable).
 - **Agents as a team.** Every folder has a shared board. Agents post notes
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's
