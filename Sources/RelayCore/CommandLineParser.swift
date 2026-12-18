@@ -17,6 +17,7 @@ public enum CLIAction: Equatable, Sendable {
     /// `relay hook claude|codex [JSON]`: never fails, never blocks the agent.
     case hook(source: String, payload: String?)
     case hooksInstall(agent: String?, write: Bool)
+    case sandbox(SandboxCommand)
     case promptList
     case promptSave(name: String, text: String)
     case promptSend(name: String, session: String?)
@@ -76,6 +77,11 @@ public enum CommandLineParser {
           or Codex report their status to Relay. Hooks do nothing outside Relay.
       relay prompt list | save NAME TEXT... | send NAME [SESSION] | rm NAME
           Saved prompts; send types one into a session (also from ⌘K).
+      relay sandbox build | new NAME [-d DIR] [--agent claude|codex] | list
+              | browser NAME | stop NAME | rm NAME [--keep-home]
+          Isolated Linux machines (Docker) where agents run without permission
+          prompts and share a real browser with you. new mounts a git worktree
+          of DIR; browser opens the shared desktop so you can log in or take over.
       relay folder list | new NAME [-d DIR] | rm NAME
           Sidebar folders that group sessions. A folder linked to DIR starts its
           sessions there. Removing a folder keeps its sessions open.
@@ -230,6 +236,9 @@ public enum CommandLineParser {
                 throw CLIUsageError(message: "relay hooks: Relay has hooks for claude and codex")
             }
             return .hooksInstall(agent: agent, write: args.contains("--write"))
+
+        case "sandbox", "sb":
+            return .sandbox(try SandboxCommand.parse(&args, currentDirectory: currentDirectory))
 
         case "prompt", "prompts":
             switch args.popFirst() {
@@ -427,5 +436,55 @@ extension String {
         let expanded = (self as NSString).expandingTildeInPath
         if expanded.hasPrefix("/") { return (expanded as NSString).standardizingPath }
         return ((base as NSString).appendingPathComponent(expanded) as NSString).standardizingPath
+    }
+}
+
+public enum SandboxCommand: Equatable, Sendable {
+    case build
+    case new(name: String, directory: String, agent: String?)
+    case list
+    case browser(name: String)
+    case stop(name: String)
+    case remove(name: String, keepHome: Bool)
+
+    static func parse(_ args: inout ArraySlice<String>, currentDirectory: String) throws -> SandboxCommand {
+        switch args.popFirst() {
+        case "build": return .build
+        case nil, "list", "ls": return .list
+        case "new", "create":
+            var name: String?
+            var directory = currentDirectory
+            var agent: String?
+            while let arg = args.popFirst() {
+                switch arg {
+                case "-d", "--dir":
+                    guard let d = args.popFirst() else { throw CLIUsageError(message: "-d needs a folder") }
+                    directory = d.expandingTilde(relativeTo: currentDirectory)
+                case "--agent":
+                    guard let a = args.popFirst(), SandboxSpec.agentCommand(a) != nil else {
+                        throw CLIUsageError(message: "--agent takes claude or codex")
+                    }
+                    agent = a
+                default:
+                    if arg.hasPrefix("-") { throw CLIUsageError(message: "relay sandbox new: unknown option \(arg)") }
+                    name = arg
+                }
+            }
+            guard let raw = name, !SandboxSpec.cleanName(raw).isEmpty else {
+                throw CLIUsageError(message: "relay sandbox new NAME [-d DIR] [--agent claude|codex]")
+            }
+            return .new(name: SandboxSpec.cleanName(raw), directory: directory, agent: agent)
+        case "browser", "view", "open":
+            guard let name = args.popFirst() else { throw CLIUsageError(message: "relay sandbox browser NAME") }
+            return .browser(name: name)
+        case "stop":
+            guard let name = args.popFirst() else { throw CLIUsageError(message: "relay sandbox stop NAME") }
+            return .stop(name: name)
+        case "rm", "remove", "delete":
+            guard let name = args.first(where: { !$0.hasPrefix("-") }) else { throw CLIUsageError(message: "relay sandbox rm NAME") }
+            return .remove(name: name, keepHome: args.contains("--keep-home"))
+        case let other?:
+            throw CLIUsageError(message: "relay sandbox: unknown command '\(other)'")
+        }
     }
 }

@@ -157,6 +157,12 @@ struct SidebarView: View {
                             .foregroundStyle(.secondary)
                             .help("Opened by \(session.openedBy ?? "") with the relay command")
                     }
+                    if let sandbox = session.sandboxName {
+                        Image(systemName: "shippingbox")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .help("Runs in the \(sandbox) sandbox")
+                    }
                     if let host = session.remoteHost {
                         Image(systemName: "globe")
                             .font(.system(size: 9))
@@ -246,6 +252,11 @@ struct SidebarView: View {
             Button("Show in Finder") { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: directory) }
         }
         Button("Export Transcript…") { store.select(session.id); onExportTranscript() }
+        if let sandbox = session.sandboxName {
+            Divider()
+            Button("Open Sandbox Browser") { SandboxActions.openBrowser(sandbox) }
+            Button("Stop Sandbox") { SandboxActions.run(["stop", "relay-sb-\(sandbox)"]) }
+        }
         if session.worktree != nil {
             Divider()
             Button("Merge Worktree…") { onMergeWorktree(session) }
@@ -419,5 +430,18 @@ private struct NewFolderForm: View {
     private func submit() {
         guard !name.trimmingCharacters(in: .whitespaces).isEmpty || directory != nil else { return }
         create(name, directory)
+    }
+}
+
+/// Sandbox actions from the sidebar (docker runs off the main thread).
+enum SandboxActions {
+    static func openBrowser(_ name: String) {
+        Task.detached {
+            if let url = try? Docker.viewerURL(name) { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    static func run(_ arguments: [String]) {
+        Task.detached { _ = try? Docker.run(arguments) }
     }
 }

@@ -61,6 +61,8 @@ public enum AgentCatalog {
             // `ssh -t devbox claude` / `ssh host 'cd x && codex'`: the agent
             // runs remotely; detect it from the remote command.
             if let remote = SSH.parse(words)?.remote { return agent(forCommandLine: remote) }
+            // `docker exec -it relay-sb-x bash -lc 'claude …'`: inside a sandbox.
+            if let inner = Sandboxes.innerCommand(words) { return agent(forCommandLine: inner) }
             return agent(words: words)
         }
         return nil

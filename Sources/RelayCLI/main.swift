@@ -165,6 +165,9 @@ case .hooksInstall(let agent, let write):
     }
     if !write { print("\nRun with --write to add these (a backup of each file is kept).") }
 
+case .sandbox(let command):
+    runSandbox(command)
+
 case .promptList:
     let prompts = PromptLibrary.load(from: PromptLibrary.url())
     if prompts.isEmpty { print("No saved prompts. Save one with `relay prompt save NAME TEXT`.") }
@@ -266,3 +269,104 @@ case .wait(let session, let timeout, let json):
         Thread.sleep(forTimeInterval: 0.5)
     }
 }
+
+
+// MARK: - relay sandbox
+
+/// The Docker build context shipped in Relay.app (Contents/Resources/sandbox).
+func sandboxContext() -> String {
+    if let custom = environment["RELAY_SANDBOX_CONTEXT"] { return custom }
+    let me = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath()
+    return me.deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Resources/sandbox").path
+}
+
+/// Runs docker with the terminal attached (for builds the user watches).
+func dockerAttached(_ arguments: [String]) -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = ["docker"] + arguments
+    do { try process.run() } catch { fail("relay: could not run docker: \(error.localizedDescription)") }
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
+func runSandbox(_ command: SandboxCommand) {
+    do {
+        switch command {
+        case .build:
+            let context = sandboxContext()
+            guard FileManager.default.fileExists(atPath: context + "/Dockerfile") else {
+                fail("relay: no sandbox build files at \(context)")
+            }
+            print("Building \(SandboxSpec.image) (downloads Chromium, a desktop, Playwright MCP and the agent CLIs)…")
+            exit(dockerAttached(["build", "--tag", SandboxSpec.image, context]))
+
+        case .list:
+            let all = try Docker.sandboxes()
+            if all.isEmpty { print("No sandboxes. Create one with `relay sandbox new NAME`.") }
+            for s in all { print("\(s.name)\t\(s.running ? "running" : "stopped")\t\(s.status)") }
+
+        case .new(let name, let directory, let agent):
+            guard Docker.imageExists else { fail("relay: build the sandbox image first: relay sandbox build") }
+            if (try? Docker.run(["inspect", "relay-sb-\(name)", "--format", "{{.Id}}"])) != nil {
+                fail("relay: a sandbox named \(name) exists (relay sandbox rm \(name))")
+            }
+            // The sandbox gets its own worktree, never the user's checkout.
+            guard let root = runAsync({ await Git().repositoryRoot(for: directory) }) else {
+                fail("relay: \(directory) is not in a git repository; the sandbox works on a worktree of one")
+            }
+            let worktree = try runAsyncThrowing { try await Git().createWorktree(repositoryRoot: root, name: "sandbox-\(name)") }
+            let spec = SandboxSpec(name: name, workspace: worktree, viewerPort: Docker.freePort(),
+                                   password: SandboxSpec.randomPassword())
+            _ = try Docker.run(spec.runArguments)
+            let inner = agent.flatMap(SandboxSpec.agentCommand)
+            let response = call(ControlRequest(command: .new, title: "sandbox: \(name)",
+                                               text: spec.shellCommand(running: inner), focus: true,
+                                               parent: environment["RELAY_SESSION_ID"], folder: "Sandboxes",
+                                               workingDirectory: worktree))
+            print("sandbox \(name) is running (session \(response.session?.id ?? "?"))")
+            print("  project: \(worktree) (branch relay/sandbox-\(name)); review it with Merge Worktree")
+            print("  browser: relay sandbox browser \(name)   (watch the agent, or log in yourself)")
+
+        case .browser(let name):
+            let url = try Docker.viewerURL(name)
+            let open = Process()
+            open.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+            open.arguments = [url.absoluteString]
+            try open.run()
+            open.waitUntilExit()
+            print("opened the \(name) desktop (local only)")
+
+        case .stop(let name):
+            _ = try Docker.run(["stop", "relay-sb-\(name)"])
+            print("stopped \(name)")
+
+        case .remove(let name, let keepHome):
+            _ = try Docker.run(["rm", "--force", "relay-sb-\(name)"])
+            if !keepHome { _ = try? Docker.run(["volume", "rm", "relay-sb-\(name)-home"]) }
+            print("removed \(name)" + (keepHome ? " (kept its home: logins and browser profile)" : " and its home (logins, browser profile)"))
+        }
+    } catch {
+        fail("relay: \(error)")
+    }
+}
+
+/// Bridges the async git helpers into this synchronous command.
+func runAsync<T: Sendable>(_ body: @escaping @Sendable () async -> T) -> T {
+    let box = ResultBox<T>()
+    let done = DispatchSemaphore(value: 0)
+    Task { box.value = await body(); done.signal() }
+    done.wait()
+    return box.value!
+}
+
+func runAsyncThrowing<T: Sendable>(_ body: @escaping @Sendable () async throws -> T) throws -> T {
+    let box = ResultBox<Result<T, Error>>()
+    let done = DispatchSemaphore(value: 0)
+    Task { do { box.value = .success(try await body()) } catch { box.value = .failure(error) }; done.signal() }
+    done.wait()
+    return try box.value!.get()
+}
+
+final class ResultBox<T>: @unchecked Sendable { var value: T? }

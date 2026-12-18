@@ -337,6 +337,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
                 })
             }
         }
+        // Sandboxes: agents without permission prompts, sharing a browser.
+        if let dir {
+            let base = Git.slug(URL(fileURLWithPath: dir).lastPathComponent).prefix(20)
+            for agent in AppEnvironment.shared.installedAgents where SandboxSpec.agentCommand(agent.command) != nil {
+                items.append(PaletteItem(id: "sandbox-\(agent.command)", kind: .agent, title: "Start \(agent.name) in a sandbox",
+                                         subtitle: "isolated Linux + browser, on a worktree of " + ActivityTracker.shortPath(dir),
+                                         symbol: "shippingbox", shortcut: nil) { [weak self] _ in
+                    let name = "\(base)-\(agent.command)-\(Int(Date().timeIntervalSince1970) % 100000)"
+                    self?.store.newSession(in: dir, command: "relay sandbox new \(name) --agent \(agent.command)",
+                                           title: "starting sandbox \(name)")
+                })
+            }
+        }
+        items.append(PaletteItem(id: "sandbox-build", kind: .action, title: "Build sandbox image",
+                                 subtitle: "one-time download: Chromium, desktop, Playwright MCP, agent CLIs (~1 GB)",
+                                 symbol: "hammer", shortcut: nil) { [weak self] _ in
+            self?.store.newSession(command: "relay sandbox build", title: "sandbox image build")
+        })
         // Saved prompts, typed into the focused session.
         for prompt in PromptLibrary.load(from: PromptLibrary.url()) {
             items.append(PaletteItem(id: "prompt-\(prompt.name)", kind: .action, title: "Send prompt: \(prompt.name)",

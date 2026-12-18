@@ -24,6 +24,8 @@ if [ -d "$BIN_DIR/PackageFrameworks" ] && [ -n "$(ls -A "$BIN_DIR/PackageFramewo
   mkdir -p "$APP/Contents/Frameworks"
   cp -R "$BIN_DIR/PackageFrameworks/"* "$APP/Contents/Frameworks/"
 fi
+# The sandbox image's build files (relay sandbox build).
+cp -R Resources/sandbox "$APP/Contents/Resources/sandbox"
 if [ -f Resources/AppIcon.icns ]; then
   cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi

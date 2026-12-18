@@ -619,3 +619,60 @@ import Testing
         #expect(SessionArchive.restoredBanner(s, savedAt: Date()).contains("resuming the conversation"))
     }
 }
+
+@Suite struct SandboxTests {
+    let spec = SandboxSpec(name: "api-claude", workspace: "/repo.worktrees/sandbox-api", viewerPort: 51234, password: "pw123")
+
+    @Test func runArgumentsKeepTheSandboxContained() {
+        let args = spec.runArguments
+        #expect(args.contains("127.0.0.1:51234:6080"), "viewer published on localhost only")
+        #expect(!args.contains { $0.hasPrefix("0.0.0.0") || $0 == "51234:6080" })
+        #expect(args.contains("/repo.worktrees/sandbox-api:/workspace"))
+        #expect(!args.contains { $0.contains(NSHomeDirectory() + ":") }, "the Mac's home is never mounted")
+        #expect(args.contains("no-new-privileges"))
+        #expect(args.last == SandboxSpec.image)
+        #expect(!args.contains("--privileged"))
+    }
+
+    @Test func sessionCommandsAndDetection() {
+        let shell = spec.shellCommand()
+        #expect(shell == "docker exec -it -w /workspace relay-sb-api-claude bash -l")
+        let agent = spec.shellCommand(running: SandboxSpec.agentCommand("claude"))
+        #expect(agent.hasSuffix("bash -lc 'claude --dangerously-skip-permissions'"))
+        #expect(Sandboxes.name(inCommandLine: agent) == "api-claude")
+        #expect(AgentCatalog.agent(forCommandLine: agent)?.command == "claude")
+        #expect(AgentCatalog.agent(forCommandLine: shell) == nil)
+        #expect(Sandboxes.name(inCommandLine: "docker ps") == nil)
+        #expect(SandboxSpec.agentCommand("aider") == nil)
+    }
+
+    @Test func viewerAndPassword() {
+        #expect(spec.viewerURL.absoluteString == "http://127.0.0.1:51234/vnc.html?autoconnect=1&resize=scale&password=pw123")
+        let p = SandboxSpec.randomPassword()
+        #expect(p.count == 24 && p.allSatisfy { $0.isLetter || $0.isNumber })
+        #expect(SandboxSpec.randomPassword() != p)
+        #expect(Docker.freePort() > 1024)
+    }
+
+    @Test func parsesDockerPs() {
+        let lines = """
+        {"Names":"relay-sb-a","State":"running","Status":"Up 2 minutes","Labels":"\(SandboxSpec.label)=a,\(SandboxSpec.label).port=50001"}
+        {"Names":"postgres","State":"running","Status":"Up","Labels":"com.docker.compose.project=x"}
+        {"Names":"relay-sb-b","State":"exited","Status":"Exited (0)","Labels":"\(SandboxSpec.label)=b"}
+        """
+        let all = Sandboxes.parse(psJSONLines: lines)
+        #expect(all == [SandboxInfo(name: "a", running: true, viewerPort: 50001, status: "Up 2 minutes"),
+                        SandboxInfo(name: "b", running: false, viewerPort: nil, status: "Exited (0)")])
+    }
+
+    @Test func parsesSandboxCommands() throws {
+        func parse(_ a: String...) throws -> CLIAction { try CommandLineParser.parse(a, currentDirectory: "/work/app") }
+        #expect(try parse("sandbox", "new", "Web Tests", "--agent", "claude") == .sandbox(.new(name: "web-tests", directory: "/work/app", agent: "claude")))
+        #expect(try parse("sandbox", "new", "x", "-d", "api") == .sandbox(.new(name: "x", directory: "/work/app/api", agent: nil)))
+        #expect(throws: CLIUsageError.self) { try parse("sandbox", "new", "x", "--agent", "vim") }
+        #expect(throws: CLIUsageError.self) { try parse("sandbox", "new") }
+        #expect(try parse("sandbox", "rm", "x", "--keep-home") == .sandbox(.remove(name: "x", keepHome: true)))
+        #expect(try parse("sandbox") == .sandbox(.list))
+        #expect(try parse("sb", "build") == .sandbox(.build))
+    }
+}

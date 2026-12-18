@@ -68,6 +68,8 @@ final class Session: Identifiable {
     var zoomedPaneID: Pane.ID?
     /// The SSH host when the session was opened on a remote machine.
     var remoteHost: String? { launchCommand.flatMap(SSH.host(inCommandLine:)) }
+    /// The sandbox the session works in, if any.
+    var sandboxName: String? { launchCommand.flatMap(Sandboxes.name(inCommandLine:)) }
     /// A short, stable id for the `relay` command.
     var shortID: String { String(id.uuidString.prefix(8)).lowercased() }
 
