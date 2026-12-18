@@ -20,6 +20,8 @@ public struct ControlRequest: Codable, Equatable, Sendable {
         case review
         /// Reserve, release and list paths (PRD 2).
         case claim, release, claims
+        /// The last check result for a session (PRD 3).
+        case checksLast
     }
 
     public var command: Command

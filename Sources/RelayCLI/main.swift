@@ -62,7 +62,7 @@ case .request(let request, let json):
         if let flags = response.text, !flags.isEmpty { print(flags) }
     case .permission:
         break
-    case .review, .claim, .release, .claims:
+    case .review, .claim, .release, .claims, .checksLast:
         print(response.text ?? "")
     case .key:
         break
@@ -210,6 +210,33 @@ case .hooksInstall(let agent, let write):
 
 case .sandbox(let command):
     runSandbox(command)
+
+case .checks(let command):
+    guard let root = projectRoot else { fail("relay checks: not inside a project (no .git or .relay folder)") }
+    switch command {
+    case .show:
+        guard let config = ChecksConfig.load(root: root) else {
+            print("No checks. Add one: relay checks set npm test --name tests [--send-back]"); exit(0)
+        }
+        for c in config.checks { print("\(c.name)\t\(c.command)\t(timeout \(Int(c.effectiveTimeout)) s)") }
+        print("send failures back to the agent: \(config.sendFailuresBack == true ? "yes" : "no")")
+    case .set(let name, let cmd, let sendBack):
+        var config = ChecksConfig.load(root: root) ?? ChecksConfig(checks: [])
+        config.checks.removeAll { $0.name == name }
+        config.checks.append(.init(name: name, command: cmd))
+        if sendBack { config.sendFailuresBack = true }
+        do { try config.save(root: root) } catch { fail("relay: \(error.localizedDescription)") }
+        print("saved \(ChecksConfig.url(root: root).path)")
+    case .clear:
+        try? FileManager.default.removeItem(at: ChecksConfig.url(root: root))
+        print("checks removed")
+    case .run:
+        guard let config = ChecksConfig.load(root: root) else { fail("relay checks: none set (relay checks set …)") }
+        let result = runAsync { await CheckRunner.run(config, in: root) }
+        print(result.output)
+        print(result.passed ? "PASSED" : (result.timedOut ? "TIMED OUT: " : "FAILED: ") + result.name)
+        exit(result.passed ? 0 : 1)
+    }
 
 case .promptList:
     let prompts = PromptLibrary.load(from: PromptLibrary.url())

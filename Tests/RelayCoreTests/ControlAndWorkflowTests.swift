@@ -1015,3 +1015,49 @@ import Testing
         #expect(parseDuration("soon") == nil && parseDuration("0m") == nil)
     }
 }
+
+@Suite struct CheckTests {
+    func tmp() throws -> String {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("relay-checks-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.path
+    }
+
+    @Test func passingAndFailingChecks() async throws {
+        let dir = try tmp()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let pass = await CheckRunner.run(ChecksConfig(checks: [.init(name: "ok", command: "echo all good; true")]), in: dir)
+        #expect(pass.passed && pass.output.contains("all good"))
+        let fail = await CheckRunner.run(ChecksConfig(checks: [.init(name: "lint", command: "true"),
+                                                              .init(name: "tests", command: "echo 2 failing; exit 3"),
+                                                              .init(name: "never", command: "echo should not run")]), in: dir)
+        #expect(!fail.passed && fail.name == "tests" && !fail.output.contains("should not run"))
+        #expect(fail.failureNote.contains("tests failed") && fail.failureNote.contains("relay checks last"))
+    }
+
+    @Test func aHungCheckTimesOut() async throws {
+        let dir = try tmp()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let start = Date()
+        let r = await CheckRunner.run(ChecksConfig(checks: [.init(name: "hang", command: "sleep 30", timeout: 5)]), in: dir)
+        #expect(!r.passed && r.timedOut)
+        #expect(Date().timeIntervalSince(start) < 15)
+    }
+
+    @Test func outputIsBounded() async throws {
+        let dir = try tmp()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let r = await CheckRunner.run(ChecksConfig(checks: [.init(name: "loud", command: "yes relay | head -c 300000")]), in: dir)
+        #expect(r.passed && r.output.utf8.count <= CheckRunner.maximumOutput)
+    }
+
+    @Test func configRoundTrip() throws {
+        let dir = try tmp()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        #expect(ChecksConfig.load(root: dir) == nil)
+        let config = ChecksConfig(checks: [.init(name: "tests", command: "npm test", timeout: 99999)], sendFailuresBack: true)
+        try config.save(root: dir)
+        #expect(ChecksConfig.load(root: dir) == config)
+        #expect(config.checks[0].effectiveTimeout == 3600)
+    }
+}

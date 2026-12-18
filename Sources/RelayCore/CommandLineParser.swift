@@ -20,6 +20,7 @@ public enum CLIAction: Equatable, Sendable {
     case sandbox(SandboxCommand)
     /// Send a prompt, wait for the agent's turn to end, print its full reply.
     case ask(session: String, prompt: String, timeout: TimeInterval)
+    case checks(ChecksCommand)
     case promptList
     case promptSave(name: String, text: String)
     case promptSend(name: String, session: String?)
@@ -84,6 +85,9 @@ public enum CommandLineParser {
                                      agents' edits there are handed to the user
       relay release [PATH...]        end your claims (all of them without PATH)
       relay claims                   live claims and who holds them
+      relay checks [show|run|last|set COMMAND... [--name N] [--send-back]|clear]
+          Checks Relay runs after each agent turn that changed files, from
+          .relay/checks.json in the project; --send-back types failures into the agent.
       relay status working|waiting|done [REASON...]
           Report this session's agent status (exact, instead of Relay's guess).
       relay hooks install claude|codex [--write]
@@ -296,6 +300,26 @@ public enum CommandLineParser {
 
         case "claims":
             return .request(ControlRequest(command: .claims), json: false)
+
+        case "checks", "check":
+            switch args.popFirst() {
+            case nil, "show": return .checks(.show)
+            case "run": return .checks(.run)
+            case "last":
+                guard let s = args.first ?? here else { throw CLIUsageError(message: "relay checks last [SESSION]") }
+                return .request(ControlRequest(command: .checksLast, session: s), json: false)
+            case "set", "add":
+                var name = "checks"
+                var sendBack = false
+                var command: [String] = []
+                while let arg = args.popFirst() {
+                    if arg == "--name" { name = try value(&args, for: arg) } else if arg == "--send-back" { sendBack = true } else { command.append(arg) }
+                }
+                guard !command.isEmpty else { throw CLIUsageError(message: "relay checks set COMMAND... [--name N] [--send-back]") }
+                return .checks(.set(name: name, command: command.joined(separator: " "), sendBack: sendBack))
+            case "clear": return .checks(.clear)
+            case let other?: throw CLIUsageError(message: "relay checks: unknown command '\(other)'")
+            }
 
         case "review", "inbox-review":
             return .request(ControlRequest(command: .review), json: false)
@@ -574,4 +598,9 @@ public enum SandboxCommand: Equatable, Sendable {
             throw CLIUsageError(message: "relay sandbox: unknown command '\(other)'")
         }
     }
+}
+
+public enum ChecksCommand: Equatable, Sendable {
+    case show, run, clear
+    case set(name: String, command: String, sendBack: Bool)
 }

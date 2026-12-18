@@ -12,8 +12,12 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       (notification, ⚠ on both sessions, board message to both agents);
       `relay claim/release/claims`; claims hand edits to the user in every
       automatic mode; released when a session closes; end-to-end run
-- [ ] 3. Turn checks: check spec + runner; badge + inbox; send failures back;
-      `.relay/checks.json`; end-to-end run; release
+- [x] 3. Turn checks (0.5.2): `.relay/checks.json` + runner (timeout,
+      bounded output, process-group stop); runs after turns that changed
+      files, newer turn cancels older; ✓/×/running on the avatar; result in
+      the inbox; failure note typed back while the agent waits; `relay checks
+      show|set|run|last|clear`; folder menu "Checks After Each Turn…";
+      end-to-end run (fail → note → fix → pass)
 
 ## 0.6.0: less repeating, fewer surprises
 - [ ] 4. Project memory

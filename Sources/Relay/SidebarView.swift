@@ -141,6 +141,9 @@ struct SidebarView: View {
             Button("Unlink Directory") { store.setDirectory(nil, for: folder.id) }
         }
         Button("Rename…") { draftTitle = folder.name; renaming = .folder(folder.id) }
+        if let directory = folder.directory {
+            Button("Checks After Each Turn…") { Self.editChecks(in: directory) }
+        }
         Divider()
         Button("Close Its Sessions") {
             for session in store.sessions where session.folderID == folder.id { store.close(session) }
@@ -431,6 +434,34 @@ struct SidebarView: View {
                 }
                 renaming = nil
             }
+    }
+
+    /// Sets the project's check command (.relay/checks.json).
+    static func editChecks(in directory: String) {
+        let root = WorkflowLibrary.projectRoot(for: directory) ?? directory
+        let current = ChecksConfig.load(root: root)
+        let alert = NSAlert()
+        alert.messageText = "Checks after each agent turn"
+        alert.informativeText = "Relay runs this in \(ActivityTracker.shortPath(root)) whenever an agent finishes a turn that changed files, and shows ✓ or × on its avatar. Saved in .relay/checks.json (you can commit it). Leave empty to turn checks off."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+        field.placeholderString = "npm test"
+        field.stringValue = current?.checks.map(\.command).joined(separator: " && ") ?? ""
+        let sendBack = NSButton(checkboxWithTitle: "Send failures back to the agent", target: nil, action: nil)
+        sendBack.state = current?.sendFailuresBack == true ? .on : .off
+        let stack = NSStackView(views: [field, sendBack])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.frame = NSRect(x: 0, y: 0, width: 380, height: 52)
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let command = field.stringValue.trimmingCharacters(in: .whitespaces)
+        if command.isEmpty {
+            try? FileManager.default.removeItem(at: ChecksConfig.url(root: root))
+        } else {
+            try? ChecksConfig(checks: [.init(name: "checks", command: command)], sendFailuresBack: sendBack.state == .on).save(root: root)
+        }
     }
 
     /// Picks (or creates, with the panel's New Folder button) a directory.

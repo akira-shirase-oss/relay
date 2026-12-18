@@ -54,6 +54,30 @@ struct AgentAvatar: View {
     @ViewBuilder private var badge: some View {
         let d = size * 0.5
         let ring = Color(nsColor: Theme.background)
+        // Checks after the last turn take the badge while they matter.
+        if session.checksRunning, !isBusy {
+            ZStack {
+                Circle().fill(Color(white: 0.12))
+                Circle().trim(from: 0, to: 0.68)
+                    .stroke(Color(nsColor: Theme.accent), style: StrokeStyle(lineWidth: d * 0.2, lineCap: .round))
+                    .rotationEffect(.degrees(-90)).padding(d * 0.2)
+            }
+            .frame(width: d, height: d).overlay(Circle().stroke(ring, lineWidth: 1.5))
+            .help("Running checks")
+        } else if let check = session.lastCheck, !isBusy {
+            badgeCircle(check.passed ? Color(red: 0.50, green: 0.82, blue: 0.54) : Color(red: 0.94, green: 0.44, blue: 0.42),
+                        symbol: check.passed ? "checkmark" : "xmark", d: d)
+                .help(check.passed ? "Checks passed" : "Checks failed: \(check.name)")
+        } else {
+            activityBadge(d: d, ring: ring)
+        }
+    }
+
+    private var isBusy: Bool {
+        switch session.activity { case .agentWorking, .running: true; default: false }
+    }
+
+    @ViewBuilder private func activityBadge(d: CGFloat, ring: Color) -> some View {
         switch session.activity {
         case .agentWorking, .running:
             ZStack {

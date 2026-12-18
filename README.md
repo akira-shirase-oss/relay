@@ -45,6 +45,10 @@ sidebar.
 - **Collision guard.** When two sessions edit the same file within 30
   minutes, both agents and you are warned. `relay claim src/api --for 2h`
   reserves a path: other agents' edits there are handed to you.
+- **Checks after every turn.** `relay checks set npm test --send-back` (or the
+  folder menu): after each agent turn that changed files Relay runs the
+  checks, shows ✓/× on the agent's avatar and in the inbox, and can send the
+  failure straight back to the agent.
 - **Agents as a team.** Every folder has a shared board. Agents post notes
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's

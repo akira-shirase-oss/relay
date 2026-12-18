@@ -64,6 +64,9 @@ final class Session: Identifiable {
     var isUnseen = false
     /// The session that opened this one with `relay new` (shown nested under it).
     var parentID: Session.ID?
+    /// Checks after the last turn (PRD 3).
+    var checksRunning = false
+    var lastCheck: CheckResult?
     /// Set when another session edited the same file recently (PRD 2).
     var collisionNote: String?
     /// Hides the sessions this one opened.
@@ -203,6 +206,7 @@ final class SessionStore {
     /// The Review inbox (PRD 1).
     var review: ReviewQueue = SessionStore.loadReview()
     @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
+    @ObservationIgnored var checkTasks: [String: Task<Void, Never>] = [:]
     /// Folder boards, by folder id ("unfiled" for sessions outside folders).
     var boards: [String: Board] = [:]
 
@@ -749,6 +753,12 @@ extension SessionStore {
         case .review:
             return ControlResponse(text: review.listing())
 
+        case .checksLast:
+            guard let session = session(matching: request.session) else { return .failure("no session") }
+            if session.checksRunning { return ControlResponse(text: "Checks are running.") }
+            guard let check = session.lastCheck else { return ControlResponse(text: "No checks have run for this session yet.") }
+            return ControlResponse(text: "\(check.passed ? "PASSED" : check.timedOut ? "TIMED OUT" : "FAILED"): \(check.name) (\(Int(check.duration)) s)\n\n" + check.output)
+
         case .claim:
             guard let session = session(matching: request.session), let paths = request.paths else { return .failure("no session") }
             let refused = claims.claim(paths, session: session.shortID, for: request.duration ?? Claims.defaultDuration, now: Date())
@@ -1026,6 +1036,7 @@ extension SessionStore {
             if let item = self.review.record(sessionID: sessionID, sessionTitle: title, agent: agent, directory: root,
                                              worktree: worktree, branch: branch, files: files, summary: summary, at: Date()) {
                 self.onReviewItem?(item)
+                self.runChecks(root: root, item: item, sessionID: sessionID)
             }
             self.saveReview()
         }
@@ -1101,5 +1112,36 @@ extension SessionStore {
             Notifier.shared.post(title: "Two agents edited the same file", body: "\(me) and \(them): \(short)", sessionID: session.id)
         }
         updateBadge()
+    }
+}
+
+// MARK: - Checks after a turn (PRD 3)
+
+extension SessionStore {
+    /// Runs the project's checks for finished work; a newer turn cancels an
+    /// older run in the same project.
+    func runChecks(root: String, item: ReviewItem, sessionID: String) {
+        guard let config = ChecksConfig.load(root: root),
+              let session = sessions.first(where: { $0.shortID == sessionID }) else { return }
+        checkTasks[root]?.cancel()
+        session.checksRunning = true
+        let shell = AppEnvironment.shared.shell
+        checkTasks[root] = Task { [weak self, weak session] in
+            let result = await CheckRunner.run(config, in: root, shell: shell)
+            guard let self, !Task.isCancelled else { return }
+            session?.checksRunning = false
+            session?.lastCheck = result
+            self.review.setChecks(item.id, passed: result.passed, output: result.output)
+            self.saveReview()
+            if !result.passed, let session {
+                Notifier.shared.post(title: "Checks failed: \(session.title)", body: "\(result.name) \(result.timedOut ? "timed out" : "failed")",
+                                     sessionID: session.id)
+                // Send it back only while the agent waits for input.
+                if config.sendFailuresBack == true, case .agentWaiting = session.activity {
+                    session.focusedPane?.send(command: result.failureNote)
+                }
+            }
+            self.updateBadge()
+        }
     }
 }
