@@ -69,7 +69,11 @@ async function send(command) {
     const r = await fetch(`${ch.server}/${ch.phoneTopic}`, { method: 'POST', body, headers: { Priority: 'min' } });
     if (!r.ok) notice(r.status === 429 ? 'The ntfy server is rate-limiting. Try again in a minute.' : `The ntfy server answered ${r.status}.`);
   } catch {
-    notice('Could not reach the ntfy server. Check your connection.');
+    // ntfy.sh refuses messages sent from web pages (CORS 403), which looks
+    // the same as being offline here: say both.
+    notice(navigator.onLine
+      ? `${new URL(ch.server).host} did not accept the message. Public ntfy.sh blocks sending from web pages: use your own ntfy server (Relay ▸ Settings ▸ Remote Control).`
+      : 'You are offline. Check your connection.');
   }
 }
 
