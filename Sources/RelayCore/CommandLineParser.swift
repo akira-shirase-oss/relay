@@ -110,8 +110,10 @@ public enum CommandLineParser {
           Sidebar folders that group sessions. A folder linked to DIR starts its
           sessions there. Removing a folder keeps its sessions open.
 
-    SESSION is a session's number (given when it opens, never reused) or an id,
-    both shown by `relay list`. Numbers are stable; sidebar positions are not.
+    SESSION is a session's number (given when it opens, never reused), its id,
+    its title or the agent running in it (claude, codex…), as `relay list`
+    shows them. A title or agent name must name just one session. Numbers are
+    stable; sidebar positions are not.
     Inside a Relay session it defaults to that session where it is optional.
     States: idle, running, working (agent), waiting (agent needs you), exited.
 

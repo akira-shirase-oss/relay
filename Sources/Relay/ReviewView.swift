@@ -105,7 +105,8 @@ struct ReviewView: View {
                                     Text(file.path).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.head)
                                     Spacer()
                                     switch file.kind {
-                                    case .untracked, .added where file.added == 0: Text("new").foregroundStyle(DiffColors.added)
+                                    case .untracked: Text("new").foregroundStyle(DiffColors.added)
+                                    case .added where file.added == 0: Text("new").foregroundStyle(DiffColors.added)
                                     case .deleted where file.removed == 0: Text("deleted").foregroundStyle(DiffColors.removed)
                                     case .binary: Text("binary").foregroundStyle(.secondary)
                                     default:

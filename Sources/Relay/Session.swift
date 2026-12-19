@@ -622,12 +622,28 @@ extension SessionStore {
 // MARK: - The `relay` command
 
 extension SessionStore {
+    /// A number, an id, a title or an agent name (see `SessionMatcher`).
     func session(matching key: String?) -> Session? {
         guard let key, !key.isEmpty else { return nil }
-        // A number is the session's own stable number, never its position.
-        if let n = Int(key) { return sessions.first { $0.number == n } }
-        let lower = key.lowercased()
-        return sessions.first { $0.shortID == lower } ?? sessions.first { $0.shortID.hasPrefix(lower) && lower.count >= 4 }
+        if case .found(let i) = SessionMatcher.match(key, in: matchCandidates) { return sessions[i] }
+        return nil
+    }
+
+    private var matchCandidates: [SessionMatcher.Candidate] {
+        sessions.map { s in
+            SessionMatcher.Candidate(number: s.number, shortID: s.shortID, title: s.title,
+                                     agentNames: [s.activity.agent?.command, s.activity.agent?.name].compactMap { $0 })
+        }
+    }
+
+    /// "no session X", or which sessions X could mean.
+    func noSession(_ key: String?) -> ControlResponse {
+        let key = key ?? ""
+        if case .ambiguous(let hits) = SessionMatcher.match(key, in: matchCandidates) {
+            let options = hits.map { "\(sessions[$0].number) (\(sessions[$0].shortID))" }.joined(separator: ", ")
+            return .failure("\"\(key)\" matches several sessions: \(options); use a number or id")
+        }
+        return .failure("no session \(key) (see relay list)")
     }
 
     func info(_ session: Session) -> SessionInfo {
@@ -687,13 +703,13 @@ extension SessionStore {
 
         case .read:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             return ControlResponse(session: info(session), text: pane.screenText(lines: request.lines ?? 40))
 
         case .send:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
             pane.send(command: text, pressReturn: request.noEnter != true)
@@ -701,7 +717,7 @@ extension SessionStore {
 
         case .key:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             guard let bytes = request.text.flatMap({ TerminalKey.bytes[$0] }) else { return .failure("unknown key") }
             pane.press(bytes)
@@ -709,7 +725,7 @@ extension SessionStore {
 
         case .reply:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             guard let reply = pane.lastReply else {
                 return .failure("no reply recorded for session \(session.number) yet (it needs Relay's hooks: relay hooks install claude|codex --write); relay read shows the screen")
@@ -718,7 +734,7 @@ extension SessionStore {
 
         case .focus:
             guard let session = session(matching: request.session) else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             select(session.id)
             NSApp.activate()
@@ -727,7 +743,7 @@ extension SessionStore {
 
         case .close:
             guard let session = session(matching: request.session) else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             let busy = session.panes.contains { if case .idle = $0.activity { false } else if case .exited = $0.activity { false } else { true } }
             if busy && request.force != true {
@@ -751,7 +767,7 @@ extension SessionStore {
 
         case .status:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             if let message = request.message, !message.isEmpty { pane.recordReply(message) }
             for path in request.paths ?? [] { recordEdit(path: path, by: session) }
@@ -854,7 +870,7 @@ extension SessionStore {
 
         case .notify:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
-                return .failure("no session \(request.session ?? "")")
+                return noSession(request.session)
             }
             pane.receiveNotification(request.text ?? "")
             updateBadge()
@@ -1001,7 +1017,7 @@ extension SessionStore {
         case .peers:
             let lines = scope.map { s in
                 let me = s.id == sender?.id ? " (you)" : ""
-                return "\(displayName(s))\(me)\t\(s.activity.stateName)\t\(s.subtitle)"
+                return "\(displayName(s))\(me)\t\(s.activity.stateName)\t\(Board.oneLine(s.subtitle, 60))"
             }
             return ControlResponse(sessions: scope.map(info), text: "\(folderName(forKey: key)):\n" + lines.joined(separator: "\n"))
 
@@ -1009,16 +1025,19 @@ extension SessionStore {
             guard let sender, let pane = sender.focusedPane else { return ControlResponse() }
             _ = pane.report(state: request.state ?? "", reason: nil, agent: request.agent, conversation: request.conversation)
             let b = board(key)
-            var text = b.context(for: sender.shortID, folder: folderName(forKey: key))
-            // A new conversation (SessionStart) also gets the project memory.
-            if request.state == nil, let dir = pane.directory {
+            // SessionStart (no state) begins a conversation: it gets the recent
+            // notes and the project memory; each prompt after that only what is new.
+            let newConversation = request.state == nil
+            var text = b.context(for: sender.shortID, folder: folderName(forKey: key), newConversation: newConversation)
+            if newConversation, let dir = pane.directory {
                 let root = projectRoot(for: dir)
                 if let memory = memory(root).context(project: URL(fileURLWithPath: root).lastPathComponent) {
                     text = [memory, text].compactMap { $0 }.joined(separator: "\n\n")
                 }
             }
-            let unread = b.unread(for: sender.shortID)
-            if !unread.isEmpty { updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: sender.shortID) } }
+            let given = b.pending(for: sender.shortID, newConversation: newConversation)
+            let ids = Set((given.notes + given.messages).map(\.id))
+            if !ids.isEmpty { updateBoard(key) { $0.markRead(ids, by: sender.shortID) } }
             updateBadge()
             return ControlResponse(text: text)
 

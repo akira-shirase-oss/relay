@@ -398,6 +398,25 @@ import Testing
         #expect(try #require(board.context(for: "b", folder: "api", limit: 1_000)).count <= 1_000)
     }
 
+    @Test func eachTurnGetsOnlyWhatIsNew() throws {
+        var board = Board()
+        board.post(BoardEntry(kind: .note, from: "Codex #2", fromSession: "c", text: "API is /v2"))
+        board.post(BoardEntry(kind: .note, from: "Claude Code #1", fromSession: "b", text: "my own note"))
+        // A new conversation sees the recent notes, its own included.
+        let first = board.pending(for: "b", newConversation: true)
+        #expect(first.notes.map(\.text) == ["API is /v2", "my own note"])
+        board.markRead(Set(first.notes.map(\.id)), by: "b")
+        // The next prompt: nothing new, nothing added to the agent's context.
+        #expect(board.context(for: "b", folder: "api", newConversation: false) == nil)
+        board.post(BoardEntry(kind: .note, from: "Codex #2", fromSession: "c", text: "tests need DATABASE_URL"))
+        board.post(BoardEntry(kind: .note, from: "Claude Code #1", fromSession: "b", text: "another own note"))
+        let next = try #require(board.context(for: "b", folder: "api", newConversation: false))
+        #expect(next.contains("New notes:\n- Codex #2: tests need DATABASE_URL"))
+        #expect(!next.contains("API is /v2") && !next.contains("own note"))
+        // A fresh conversation (after /clear) gets the recent notes again.
+        #expect(board.pending(for: "b", newConversation: true).notes.count == 4)
+    }
+
     @Test func savesOwnerOnly() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("relay-board-\(UUID()).json")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1205,5 +1224,50 @@ import Testing
         let grok = RelayPrimer.flags(for: "grok", file: file, text: "x")
         #expect(grok.first == "--rules" && grok.count == 2 && grok[1].contains(file.path) && !grok[1].contains("\n"))
         #expect(RelayPrimer.flags(for: "aider", file: file, text: "x").isEmpty)
+    }
+}
+
+@Suite struct SessionMatcherTests {
+    let sessions = [
+        SessionMatcher.Candidate(number: 1, shortID: "3fa2c1d0", title: "proj"),
+        SessionMatcher.Candidate(number: 2, shortID: "5d9fcd4d", title: "alice", agentNames: ["claude", "Claude Code"]),
+        SessionMatcher.Candidate(number: 3, shortID: "2c53d997", title: "Bob", agentNames: ["codex", "Codex"]),
+        SessionMatcher.Candidate(number: 7, shortID: "2c99aaaa", title: "tests"),
+        SessionMatcher.Candidate(number: 8, shortID: "77777777", title: "tests"),
+    ]
+
+    @Test func numbersAndIDs() {
+        #expect(SessionMatcher.match("7", in: sessions) == .found(3))
+        #expect(SessionMatcher.match("4", in: sessions) == .none) // a number is never a position
+        #expect(SessionMatcher.match("5d9fcd4d", in: sessions) == .found(1))
+        #expect(SessionMatcher.match("5D9F", in: sessions) == .found(1))
+        #expect(SessionMatcher.match("2c", in: sessions) == .none)   // too short a prefix
+        #expect(SessionMatcher.match("2c5", in: sessions) == .none)
+        #expect(SessionMatcher.match("2c53", in: sessions) == .found(2))
+    }
+
+    @Test func titlesAndAgentNames() {
+        #expect(SessionMatcher.match("alice", in: sessions) == .found(1))
+        #expect(SessionMatcher.match("bob", in: sessions) == .found(2)) // case-insensitive
+        #expect(SessionMatcher.match("codex", in: sessions) == .found(2))
+        #expect(SessionMatcher.match("Claude Code", in: sessions) == .found(1))
+        #expect(SessionMatcher.match(" alice ", in: sessions) == .found(1))
+    }
+
+    @Test func allDigitIDsAreIDs() {
+        // 1 in 43 ids is all digits; they must still find their session.
+        let digits = [SessionMatcher.Candidate(number: 2, shortID: "09531102", title: "alice"),
+                      SessionMatcher.Candidate(number: 12, shortID: "12345678", title: "bob")]
+        #expect(SessionMatcher.match("09531102", in: digits) == .found(0))
+        #expect(SessionMatcher.match("0953", in: digits) == .found(0))
+        #expect(SessionMatcher.match("12", in: digits) == .found(1))       // the number
+        #expect(SessionMatcher.match("12345678", in: digits) == .found(1)) // the id
+        #expect(SessionMatcher.match("2", in: digits) == .found(0))
+    }
+
+    @Test func ambiguityFindsNothing() {
+        #expect(SessionMatcher.match("tests", in: sessions) == .ambiguous([3, 4]))
+        #expect(SessionMatcher.match("nobody", in: sessions) == .none)
+        #expect(SessionMatcher.match("", in: sessions) == .none)
     }
 }

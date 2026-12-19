@@ -291,3 +291,51 @@ public enum TerminalKey {
     ]
     public static var names: [String] { bytes.keys.sorted() }
 }
+
+/// How `relay` commands find a session from what an agent typed: its number,
+/// its id (or an unambiguous prefix of at least four characters), its title,
+/// or the name of the agent running in it. A title or agent name must match
+/// exactly one session; anything ambiguous finds nothing, so a command never
+/// lands in the wrong session.
+public enum SessionMatcher {
+    public struct Candidate: Sendable {
+        public var number: Int
+        public var shortID: String
+        public var title: String
+        /// The agent's command and display name ("claude", "Claude Code").
+        public var agentNames: [String]
+        public init(number: Int, shortID: String, title: String, agentNames: [String] = []) {
+            self.number = number; self.shortID = shortID; self.title = title; self.agentNames = agentNames
+        }
+    }
+
+    public enum Result: Equatable, Sendable {
+        case found(Int)
+        case ambiguous([Int])
+        case none
+    }
+
+    /// The index in `candidates` of the session `key` names.
+    public static func match(_ key: String, in candidates: [Candidate]) -> Result {
+        let key = key.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else { return .none }
+        // A number is the session's own stable number, never its position.
+        // Ids are hex and can be all digits ("09531102"), so a key that is no
+        // session's number is still tried as an id.
+        if key.count < 8, let n = Int(key), let i = candidates.firstIndex(where: { $0.number == n }) {
+            return .found(i)
+        }
+        let lower = key.lowercased()
+        if let i = candidates.firstIndex(where: { $0.shortID == lower }) { return .found(i) }
+        if lower.count >= 4 {
+            let prefixed = candidates.indices.filter { candidates[$0].shortID.hasPrefix(lower) }
+            if prefixed.count == 1 { return .found(prefixed[0]) }
+        }
+        for names in [{ (c: Candidate) in [c.title] }, { (c: Candidate) in c.agentNames }] {
+            let hits = candidates.indices.filter { i in names(candidates[i]).contains { $0.lowercased() == lower } }
+            if hits.count == 1 { return .found(hits[0]) }
+            if hits.count > 1 { return .ambiguous(hits) }
+        }
+        return .none
+    }
+}

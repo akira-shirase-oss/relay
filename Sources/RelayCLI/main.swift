@@ -27,6 +27,18 @@ func call(_ request: ControlRequest) -> ControlResponse {
     }
 }
 
+/// Asks Relay which session KEY names (number, id, title or agent), the same
+/// way every other command matches it, and returns that session.
+func resolve(_ key: String, for command: String) -> SessionInfo {
+    do {
+        let response = try ControlSocket.send(ControlRequest(command: .read, session: key, lines: 1), to: socketPath)
+        if response.ok, let info = response.session { return info }
+        fail("relay \(command): \(response.error ?? "no session \(key)")")
+    } catch {
+        fail("relay: \(error)")
+    }
+}
+
 let cwd = FileManager.default.currentDirectoryPath
 let projectRoot = WorkflowLibrary.projectRoot(for: cwd)
 
@@ -310,9 +322,8 @@ case .workflowSave(let name, let keys, let scope, let description, let replace):
     let sessions = call(ControlRequest(command: .list)).sessions ?? []
     var steps: [Workflow.Step] = []
     for key in keys {
-        guard let info = sessions.first(where: { $0.id == key.lowercased() || String($0.number) == key }) else {
-            fail("relay workflow save: no session \(key) (see relay list)")
-        }
+        let id = resolve(key, for: "workflow save").id
+        guard let info = sessions.first(where: { $0.id == id }) else { fail("relay workflow save: no session \(key)") }
         let directory = info.directory.map { WorkflowLibrary.relativePath($0, to: projectRoot) }
         steps.append(Workflow.Step(title: info.title, directory: directory == "." ? nil : directory, command: info.command))
     }
@@ -325,13 +336,14 @@ case .workflowSave(let name, let keys, let scope, let description, let replace):
         fail("relay: \(error)")
     }
 
-case .ask(let session, let prompt, let timeout):
+case .ask(let key, let prompt, let timeout):
     // Send, then require proof the agent took the prompt: it is seen working
     // or a new reply arrives. Never report success for a prompt left unsent.
+    let session = resolve(key, for: "ask").id
     func find() -> SessionInfo? {
-        call(ControlRequest(command: .list)).sessions?.first { $0.id == session.lowercased() || String($0.number) == session }
+        call(ControlRequest(command: .list)).sessions?.first { $0.id == session }
     }
-    guard let before = find() else { fail("relay ask: no session \(session) (see relay list)") }
+    guard let before = find() else { fail("relay ask: no session \(key) (see relay list)") }
     _ = call(ControlRequest(command: .send, session: session, text: prompt))
     let started = Date()
     let startLimit = min(timeout, 20)
@@ -356,7 +368,8 @@ case .ask(let session, let prompt, let timeout):
         fail("relay ask: timed out after \(Int(timeout)) s (session \(session) is still working)", code: 124)
     }
 
-case .wait(let session, let timeout, let json, let startTimeout):
+case .wait(let key, let timeout, let json, let startTimeout):
+    let session = resolve(key, for: "wait").id
     // Done when the session was seen busy and is not any more, or when a
     // command finished just now (a fast command can end before we look).
     // Never "done" for a session where nothing started.
@@ -364,7 +377,7 @@ case .wait(let session, let timeout, let json, let startTimeout):
     var sawBusy = false
     while true {
         let response = call(ControlRequest(command: .list))
-        guard let info = response.sessions?.first(where: { $0.id == session || String($0.number) == session }) else {
+        guard let info = response.sessions?.first(where: { $0.id == session }) else {
             fail("relay wait: no session \(session) (it may have been closed)")
         }
         let finishedJustNow = info.lastFinishedAt.map { $0 > started.addingTimeInterval(-3) } ?? false

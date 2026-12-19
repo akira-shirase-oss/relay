@@ -128,9 +128,17 @@ public enum Sandboxes {
 
 // MARK: - Running docker
 
+/// Bytes handed from a reader thread back to the caller.
+private final class DataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+    func set(_ new: Data) { lock.lock(); data = new; lock.unlock() }
+    var value: Data { lock.lock(); defer { lock.unlock() }; return data }
+}
+
 public enum Docker {
     /// Runs `docker` with `arguments` and returns stdout; throws with stderr.
-    public static func run(_ arguments: [String], input: Data? = nil) throws -> String {
+    public static func run(_ arguments: [String]) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["docker"] + arguments
@@ -139,12 +147,14 @@ public enum Docker {
         process.standardError = err
         process.standardInput = FileHandle.nullDevice
         try process.run()
-        var outData = Data(), errData = Data()
+        // Read stderr on another thread so neither pipe can fill and stall docker.
+        let errBox = DataBox()
         let group = DispatchGroup()
-        group.enter(); DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
-        group.enter(); DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+        group.enter(); DispatchQueue.global().async { errBox.set(err.fileHandleForReading.readDataToEndOfFile()); group.leave() }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         group.wait()
+        let errData = errBox.value
         guard process.terminationStatus == 0 else {
             let message = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             throw WorkflowError(message.isEmpty ? "docker \(arguments.first ?? "") failed" : message)

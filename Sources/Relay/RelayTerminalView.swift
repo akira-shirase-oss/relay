@@ -8,6 +8,20 @@ final class RelayTerminalView: LocalProcessTerminalView {
     /// The session's current directory, for relative paths.
     var directoryProvider: (() -> String?)?
 
+    // MARK: Memory
+
+    /// SwiftTerm's Metal surface keeps Core Animation's default pool of three
+    /// drawables, each the size of the pane in pixels (32.5 MB for a full
+    /// window on a scaled Retina display). A terminal draws on demand, so two
+    /// are enough: one on screen, one being drawn. This catches both the first
+    /// Metal surface and the one SwiftTerm rebuilds when the window changes.
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        if let metal = subview.layer as? CAMetalLayer, metal.maximumDrawableCount > 2 {
+            metal.maximumDrawableCount = 2
+        }
+    }
+
     // MARK: Drag and drop
 
     /// Accept files and images dropped on the terminal.

@@ -404,8 +404,8 @@ struct SidebarView: View {
             HStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle.fill").foregroundStyle(Color(nsColor: Theme.accent))
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Relay \(release.version) is available").font(.system(size: 12, weight: .medium))
-                    Text("You have \(Updater.shared.current)").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text("Relay \(release.version.description) is available").font(.system(size: 12, weight: .medium))
+                    Text("You have \(Updater.shared.current.description)").font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button("Install") { Updater.shared.install(release, store: store) }

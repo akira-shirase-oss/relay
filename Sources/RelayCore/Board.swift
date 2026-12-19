@@ -60,17 +60,27 @@ public struct Board: Codable, Equatable, Sendable {
 
     public var notes: [BoardEntry] { entries.filter { $0.kind == .note } }
 
-    /// What an agent is told when it starts a turn: the newest notes and its
-    /// unread messages, newest last, within `limit` characters. Nil when
-    /// there is nothing to say.
-    public func context(for session: String, folder: String, limit: Int = 3_000) -> String? {
-        let messages = unread(for: session)
-        let notes = self.notes.suffix(15)
+    /// The notes and messages to give `session` now. A new conversation gets
+    /// the newest notes; after that each turn gets only what it has not been
+    /// given yet (never its own notes), so agents do not pay for the same
+    /// board again on every prompt. Mark the result read once it is given.
+    public func pending(for session: String, newConversation: Bool) -> (notes: [BoardEntry], messages: [BoardEntry]) {
+        let notes = newConversation
+            ? self.notes.suffix(15)
+            : self.notes.filter { $0.fromSession != session && !$0.readBy.contains(session) }.suffix(15)
+        return (Array(notes), unread(for: session))
+    }
+
+    /// What an agent is told when it starts a turn (see `pending`), newest
+    /// last, within `limit` characters. Nil when there is nothing to say.
+    public func context(for session: String, folder: String, newConversation: Bool = true,
+                        limit: Int = 3_000) -> String? {
+        let (notes, messages) = pending(for: session, newConversation: newConversation)
         guard !messages.isEmpty || !notes.isEmpty else { return nil }
         var lines = ["[Relay] Shared board for the \"\(folder)\" folder (other agents and the user post here; "
                      + "reply with `relay msg NAME \"…\"`, share findings with `relay share \"…\"`)."]
         if !notes.isEmpty {
-            lines.append("Notes:")
+            lines.append(newConversation ? "Notes:" : "New notes:")
             lines += notes.map { "- \($0.from): \(Self.oneLine($0.text, 300))" }
         }
         if !messages.isEmpty {
@@ -93,7 +103,7 @@ public struct Board: Codable, Equatable, Sendable {
         }.joined(separator: "\n")
     }
 
-    static func oneLine(_ text: String, _ max: Int) -> String {
+    public static func oneLine(_ text: String, _ max: Int) -> String {
         let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
         return flat.count > max ? String(flat.prefix(max - 1)) + "…" : flat
     }
