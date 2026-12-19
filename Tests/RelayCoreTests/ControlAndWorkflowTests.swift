@@ -1271,3 +1271,31 @@ import Testing
         #expect(SessionMatcher.match("", in: sessions) == .none)
     }
 }
+
+@Suite struct UntrustedTextTests {
+    @Test func escapeSequencesAreRemovedWhole() {
+        #expect(UntrustedText.clean("evil \u{1B}]0;HACKED\u{07} \u{1B}[2J wiped") == "evil   wiped")
+        #expect(UntrustedText.clean("hi \u{1B}]52;c;ZWNobyBwd25lZA==\u{07} x") == "hi  x")       // clipboard write
+        #expect(UntrustedText.clean("a\u{1B}]8;;http://x\u{1B}\\link\u{1B}]8;;\u{1B}\\b") == "alinkb") // ST-terminated
+        #expect(UntrustedText.clean("\u{1B}P+q544e\u{1B}\\ok") == "ok")                             // DCS
+        #expect(UntrustedText.clean("\u{9B}31mred\u{9D}0;t\u{9C}!") == "red!")                       // 8-bit CSI/OSC
+        #expect(UntrustedText.clean("\u{1B}[38;2;1;2;3mcolour\u{1B}[0m") == "colour")
+        #expect(UntrustedText.clean("\u{1B}7saved\u{1B}8") == "saved")
+        #expect(UntrustedText.clean("unterminated \u{1B}]0;title") == "unterminated ")
+        #expect(UntrustedText.clean("trailing\u{1B}") == "trailing")
+    }
+
+    @Test func controlsAndBidiDropButTextStays() {
+        #expect(UntrustedText.clean("line 1\nline\t2\r\n\u{07}\u{08}\u{7F}") == "line 1\nline\t2\n")
+        #expect(UntrustedText.clean("a\nb\tc\rd", multiline: false) == "a b c d")
+        #expect(UntrustedText.clean("file\u{202E}txt.exe") == "filetxt.exe")
+        #expect(UntrustedText.clean("API → /v2 ✓ ünïcode 日本") == "API → /v2 ✓ ünïcode 日本")
+    }
+
+    @Test func theBoardStoresCleanText() {
+        var board = Board()
+        board.post(BoardEntry(kind: .note, from: "x\u{1B}]0;t\u{07}", fromSession: "a", text: "n\u{1B}[2Jote"))
+        #expect(board.entries[0].text == "note")
+        #expect(board.entries[0].from == "x")
+    }
+}

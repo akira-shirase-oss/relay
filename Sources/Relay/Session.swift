@@ -680,7 +680,7 @@ extension SessionStore {
             }
             let parent = session(matching: request.parent)
             let opener = parent.map { $0.activity.agent?.name ?? $0.title } ?? "relay"
-            let title = request.title.map { String($0.prefix(60)) }
+            let title = request.title.map { String(UntrustedText.clean($0, multiline: false).prefix(60)) }
             var folderChoice = FolderChoice.none
             if let name = request.folder {
                 let target = self.folder(named: name) ?? createFolder(name: name, directory: start)

@@ -25,7 +25,7 @@ public struct ProjectMemory: Codable, Equatable, Sendable {
     @discardableResult
     public mutating func add(_ text: String, kind: MemoryEntry.Kind, pinned: Bool, author: String,
                              authorSession: String?, at: Date) -> MemoryEntry? {
-        let clean = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        let clean = UntrustedText.clean(text, multiline: false).trimmingCharacters(in: .whitespaces)
         guard !clean.isEmpty else { return nil }
         // The same text again: refresh rather than duplicate.
         if let i = entries.firstIndex(where: { $0.text.lowercased() == clean.lowercased() }) {
@@ -35,7 +35,7 @@ public struct ProjectMemory: Codable, Equatable, Sendable {
         }
         let entry = MemoryEntry(id: String(UUID().uuidString.prefix(6)).lowercased(), kind: kind,
                                 text: String(clean.prefix(Self.maximumText)), pinned: pinned,
-                                author: author, authorSession: authorSession, at: at)
+                                author: UntrustedText.clean(author, multiline: false), authorSession: authorSession, at: at)
         entries.append(entry)
         if entries.count > Self.maximumEntries, let oldest = entries.indices.filter({ !entries[$0].pinned }).min(by: { entries[$0].at < entries[$1].at }) {
             entries.remove(at: oldest)

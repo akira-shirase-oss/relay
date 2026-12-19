@@ -43,7 +43,8 @@ public struct Board: Codable, Equatable, Sendable {
     /// Adds an entry (text capped) and drops the oldest past the limit.
     public mutating func post(_ entry: BoardEntry) {
         var e = entry
-        e.text = String(e.text.prefix(Self.maximumText))
+        e.text = String(UntrustedText.clean(e.text).prefix(Self.maximumText))
+        e.from = UntrustedText.clean(e.from, multiline: false)
         entries.append(e)
         if entries.count > Self.maximumEntries { entries.removeFirst(entries.count - Self.maximumEntries) }
     }
@@ -96,15 +97,16 @@ public struct Board: Codable, Equatable, Sendable {
     public func timeline(last count: Int, names: (String) -> String = { $0 }) -> String {
         entries.suffix(count).map { e in
             let time = e.at.formatted(date: .omitted, time: .shortened)
+            let from = UntrustedText.clean(e.from, multiline: false), text = UntrustedText.clean(e.text)
             switch e.kind {
-            case .note: return "\(time)  \(e.from) noted: \(e.text)"
-            case .message: return "\(time)  \(e.from) → \(e.to.map(names).joined(separator: ", ")): \(e.text)"
+            case .note: return "\(time)  \(from) noted: \(text)"
+            case .message: return "\(time)  \(from) → \(e.to.map(names).joined(separator: ", ")): \(text)"
             }
         }.joined(separator: "\n")
     }
 
     public static func oneLine(_ text: String, _ max: Int) -> String {
-        let flat = text.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let flat = UntrustedText.clean(text, multiline: false)
         return flat.count > max ? String(flat.prefix(max - 1)) + "…" : flat
     }
 
