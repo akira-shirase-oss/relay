@@ -368,6 +368,22 @@ case .ask(let key, let prompt, let timeout):
         fail("relay ask: timed out after \(Int(timeout)) s (session \(session) is still working)", code: 124)
     }
 
+case .inboxWait(let session, let from, let timeout):
+    // Polls (one cheap request each half second) until a message arrives;
+    // the request that finds it marks it read.
+    var request = ControlRequest(command: .inbox, session: session)
+    request.from = from
+    let deadline = Date().addingTimeInterval(timeout)
+    while true {
+        let response = call(request)
+        if (response.count ?? 0) > 0 {
+            print(response.text ?? "", terminator: (response.text ?? "").hasSuffix("\n") ? "" : "\n")
+            exit(0)
+        }
+        if Date() >= deadline { fail("relay inbox: no message within \(Int(timeout)) s", code: 124) }
+        Thread.sleep(forTimeInterval: 0.5)
+    }
+
 case .wait(let key, let timeout, let json, let startTimeout):
     let session = resolve(key, for: "wait").id
     // Done when the session was seen busy and is not any more, or when a

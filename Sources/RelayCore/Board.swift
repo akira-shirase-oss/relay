@@ -16,11 +16,14 @@ public struct BoardEntry: Codable, Equatable, Identifiable, Sendable {
     /// For messages: the recipient session ids.
     public var to: [String]
     public var text: String
-    /// Session ids that have read this message.
+    /// Session ids that have read this message (`Board.user` for the user).
     public var readBy: [String]
+    /// For messages: type it into each recipient agent once it waits for
+    /// input (`relay msg --deliver`), instead of leaving it for its inbox.
+    public var deliver: Bool?
 
     public init(id: UUID = UUID(), at: Date = Date(), kind: Kind, from: String, fromSession: String?,
-                to: [String] = [], text: String, readBy: [String] = []) {
+                to: [String] = [], text: String, readBy: [String] = [], deliver: Bool? = nil) {
         self.id = id
         self.at = at
         self.kind = kind
@@ -29,12 +32,23 @@ public struct BoardEntry: Codable, Equatable, Identifiable, Sendable {
         self.to = to
         self.text = text
         self.readBy = readBy
+        self.deliver = deliver
     }
+
+    /// Read by every recipient.
+    public var isRead: Bool { kind == .message && !to.isEmpty && to.allSatisfy(readBy.contains) }
 }
 
 public struct Board: Codable, Equatable, Sendable {
     public static let maximumEntries = 500
     public static let maximumText = 4_000
+    /// The recipient id of the user: agents reach them with `relay msg you`.
+    public static let user = "you"
+
+    /// Whether a `relay msg` recipient names the user rather than a session.
+    public static func namesUser(_ key: String) -> Bool {
+        ["you", "user", "human", "owner"].contains(key.trimmingCharacters(in: .whitespaces).lowercased())
+    }
 
     public var entries: [BoardEntry] = []
 
@@ -51,6 +65,21 @@ public struct Board: Codable, Equatable, Sendable {
 
     public func unread(for session: String) -> [BoardEntry] {
         entries.filter { $0.kind == .message && $0.to.contains(session) && !$0.readBy.contains(session) }
+    }
+
+    /// Unread messages for `session` that `from` accepts (nil: all).
+    public func unread(for session: String, from: ((BoardEntry) -> Bool)?) -> [BoardEntry] {
+        unread(for: session).filter { from?($0) ?? true }
+    }
+
+    /// Messages waiting to be typed into `session` once it waits for input.
+    public func pendingDeliveries(for session: String) -> [BoardEntry] {
+        unread(for: session).filter { $0.deliver == true }
+    }
+
+    /// Unread messages an agent sent the user, optionally from one session.
+    public func unreadForUser(from session: String? = nil) -> [BoardEntry] {
+        unread(for: Self.user).filter { session == nil || $0.fromSession == session }
     }
 
     public mutating func markRead(_ ids: Set<UUID>, by session: String) {
@@ -93,16 +122,41 @@ public struct Board: Codable, Equatable, Sendable {
         return text
     }
 
-    /// A readable timeline for `relay board` and the Team tab.
+    /// A readable timeline for `relay board` and the Team tab. Messages say
+    /// whether every recipient has read them, so a sender can tell.
     public func timeline(last count: Int, names: (String) -> String = { $0 }) -> String {
         entries.suffix(count).map { e in
             let time = e.at.formatted(date: .omitted, time: .shortened)
             let from = UntrustedText.clean(e.from, multiline: false), text = UntrustedText.clean(e.text)
             switch e.kind {
             case .note: return "\(time)  \(from) noted: \(text)"
-            case .message: return "\(time)  \(from) → \(e.to.map(names).joined(separator: ", ")): \(text)"
+            case .message:
+                let to = e.to.map { $0 == Self.user ? "You" : names($0) }.joined(separator: ", ")
+                let state = e.isRead ? "read" : (e.deliver == true ? "unread, to be typed in" : "unread")
+                return "\(time)  \(from) → \(to): \(text)  (\(state))"
             }
         }.joined(separator: "\n")
+    }
+
+    /// `relay inbox`: each message with its time and sender, then how to
+    /// answer the first sender, so an agent can reply without guessing.
+    public static func inboxText(_ messages: [BoardEntry], replyTo: (BoardEntry) -> String?) -> String {
+        guard let last = messages.last else { return "No new messages." }
+        var lines = messages.map { e in
+            "[\(e.at.formatted(date: .omitted, time: .shortened))] \(UntrustedText.clean(e.from, multiline: false)): \(UntrustedText.clean(e.text))"
+        }
+        if let to = replyTo(last) { lines.append("(reply: relay msg \(to) \"…\")") }
+        return lines.joined(separator: "\n")
+    }
+
+    /// What is typed into an agent's prompt for messages it is given there:
+    /// one line, so it is submitted once, saying who wrote and how to reply.
+    public static func deliveryText(_ messages: [BoardEntry], replyTo: (BoardEntry) -> String?) -> String {
+        let parts = messages.map { e -> String in
+            let reply = replyTo(e).map { " (reply with: relay msg \($0) \"…\")" } ?? ""
+            return "[Relay message from \(oneLine(e.from, 60))] \(oneLine(e.text, maximumText))\(reply)"
+        }
+        return parts.joined(separator: " ")
     }
 
     public static func oneLine(_ text: String, _ max: Int) -> String {

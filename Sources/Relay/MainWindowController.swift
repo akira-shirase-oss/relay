@@ -57,6 +57,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         inspectorItem.minimumThickness = 240
         inspectorItem.maximumThickness = 520
         inspectorItem.isCollapsed = !AppDefaults.shared.bool(forKey: "inspectorOpen")
+        store.inspectorOpen = !inspectorItem.isCollapsed
+        store.onShowTeam = { [weak self] _ in
+            guard let self, self.inspectorItem.isCollapsed else { return }
+            self.toggleInspector()
+        }
 
         split.splitViewItems = [sidebarItem, contentItem, inspectorItem]
         split.splitView.autosaveName = "RelayMainSplit"
@@ -142,6 +147,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     func toggleInspector() {
         inspectorItem.animator().isCollapsed.toggle()
+        store.inspectorOpen = !inspectorItem.isCollapsed
         AppDefaults.shared.set(!inspectorItem.isCollapsed, forKey: "inspectorOpen")
         refreshChanges()
     }

@@ -59,6 +59,23 @@ enum DebugSnapshots {
             (1.5, { save(window, out, "10-review") }),
             (0.1, { window.toggleReview() }),
             (0.1, {
+                // Agents talk: one asks the user, one messages another.
+                guard let codex = store.sessions.first(where: { $0.title == "Codex" }) else { return }
+                _ = store.handle(ControlRequest(command: .message, session: codex.shortID,
+                                                text: "Two ways to store sessions: SQLite or JSON files. Which one?", recipients: "you"))
+                _ = store.handle(ControlRequest(command: .message, session: codex.shortID,
+                                                text: "please run the unit tests when you can", recipients: "unit tests", deliver: true))
+                store.inspectorTab = .blocks
+                store.select(index: 0)
+            }),
+            (1.0, { save(window, out, "11-message-for-you") }),
+            (0.1, { if let codex = store.sessions.first(where: { $0.title == "Codex" }) { store.showTeam(codex) } }),
+            (1.5, {
+                save(window, out, "12-team-tab")
+                let left = store.sessions.reduce(0) { $0 + store.userUnreadCount($1) }
+                try? "unread for the user after viewing: \(left)".write(to: out.appendingPathComponent("messages.txt"), atomically: true, encoding: .utf8)
+            }),
+            (0.1, {
                 // Drop a file with a space in its name, then an image without a file.
                 let catSession = store.newSession(in: repo, command: "cat", title: "drops", folder: .none)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2) {

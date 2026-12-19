@@ -20,6 +20,9 @@ public enum CLIAction: Equatable, Sendable {
     case sandbox(SandboxCommand)
     /// Send a prompt, wait for the agent's turn to end, print its full reply.
     case ask(session: String, prompt: String, timeout: TimeInterval)
+    /// `relay inbox --wait`: block until a message arrives (optionally from
+    /// one sender), print it and mark it read. Session nil: the user's inbox.
+    case inboxWait(session: String?, from: String?, timeout: TimeInterval)
     case checks(ChecksCommand)
     case promptList
     case promptSave(name: String, text: String)
@@ -77,9 +80,13 @@ public enum CommandLineParser {
                                      read the board: notes and messages, newest last
       relay msg TO TEXT... [--deliver]
           Message sessions in your folder. TO: a number, an id, an agent name
-          (codex, claude…), a title, or all; comma-separate several. --deliver
-          also types it into a recipient that is waiting for input.
-      relay inbox [--peek]           your unread messages (marks them read)
+          (codex, claude…), a title, all, or you (the user); comma-separate
+          several. A number or id reaches a session in any folder. --deliver
+          also types it into the recipient as soon as it waits for input
+          (never into a permission or y/n question).
+      relay inbox [--peek] [--from WHO] [--wait [--timeout SECONDS]]
+          Your unread messages (marks them read); outside Relay, the
+          messages agents sent you. --wait blocks until one arrives.
       relay peers                    the sessions in your folder: agent, state
       relay review                   finished agent work waiting in the Review inbox
       relay claim PATH... [--for 2h] reserve files or folders for this session; other
@@ -274,8 +281,28 @@ public enum CommandLineParser {
                                            recipients: rest[0], deliver: deliver), json: false)
 
         case "inbox":
-            guard let here else { throw CLIUsageError(message: "relay inbox: run it inside a Relay session") }
-            return .request(ControlRequest(command: .inbox, session: here, peek: args.contains("--peek")), json: false)
+            // Outside Relay it is the user's own inbox: what agents sent them.
+            var request = ControlRequest(command: .inbox, session: here)
+            var wait = false
+            var timeout: TimeInterval = 600
+            while let arg = args.popFirst() {
+                switch arg {
+                case "--peek": request.peek = true
+                case "--wait", "-w": wait = true
+                case "--timeout":
+                    guard let t = TimeInterval(try value(&args, for: arg)), t > 0 else {
+                        throw CLIUsageError(message: "relay inbox: --timeout takes seconds")
+                    }
+                    timeout = t
+                case "--from": request.from = try value(&args, for: arg)
+                default: throw CLIUsageError(message: "relay inbox: unknown argument \(arg)")
+                }
+            }
+            if wait {
+                guard request.peek != true else { throw CLIUsageError(message: "relay inbox: --wait marks what it prints read; drop --peek") }
+                return .inboxWait(session: here, from: request.from, timeout: timeout)
+            }
+            return .request(request, json: false)
 
         case "peers", "team":
             guard let here else { throw CLIUsageError(message: "relay peers: run it inside a Relay session") }

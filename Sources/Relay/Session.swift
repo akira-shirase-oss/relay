@@ -216,6 +216,17 @@ final class SessionStore {
     var memories: [String: ProjectMemory] = [:]
     /// Folder boards, by folder id ("unfiled" for sessions outside folders).
     var boards: [String: Board] = [:]
+    /// Sessions (short ids) with messages to type in once they wait, and
+    /// those seen waiting on the last tick (delivery waits one tick more,
+    /// so the screen has settled).
+    @ObservationIgnored var pendingDelivery: Set<String> = []
+    @ObservationIgnored var deliveryArmed: Set<String> = []
+    /// The inspector's tab, and whether the inspector is open (messages for
+    /// the user count as read only while the Team tab is on screen).
+    var inspectorTab: InspectorView.Tab = .blocks
+    var inspectorOpen = false
+    /// Opens the inspector on a session's Team tab (set by the window).
+    @ObservationIgnored var onShowTeam: ((Session) -> Void)?
 
     var selected: Session? { sessions.first { $0.id == selectedID } }
 
@@ -508,11 +519,12 @@ final class SessionStore {
         if ticks % 60 == 0 { saveArchive() } // at most a minute lost if Relay crashes
         if ticks % 60 == 30 { refreshAllUsage() }
         for pane in sessions.flatMap(\.panes) { pane.tick(now) }
+        if !pendingDelivery.isEmpty { deliverPendingMessages() }
         updateBadge()
     }
 
     func updateBadge() {
-        let count = sessions.filter { $0.needsAttention || unreadCount($0) > 0 }.count
+        let count = sessions.filter { $0.needsAttention || unreadCount($0) > 0 || userUnreadCount($0) > 0 }.count
         let label = count > 0 ? "\(count)" : nil
         if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
     }
@@ -937,6 +949,10 @@ extension SessionStore {
         if let board = boards[key] { return board }
         let loaded = Self.boardsDirectory.map { Board.load(from: Board.url(for: key, in: $0)) } ?? Board()
         boards[key] = loaded
+        // Messages queued for typing before a restart are still owed.
+        for e in loaded.entries where e.deliver == true {
+            for r in e.to where r != Board.user && !e.readBy.contains(r) { pendingDelivery.insert(r) }
+        }
         return loaded
     }
 
@@ -958,27 +974,76 @@ extension SessionStore {
         (boards[boardKey(for: session)] ?? board(boardKey(for: session))).unread(for: session.shortID).count
     }
 
-    /// The user posting from the Team tab.
+    /// Unread messages `session` sent the user.
+    func userUnreadCount(_ session: Session) -> Int {
+        (boards[boardKey(for: session)] ?? board(boardKey(for: session))).unreadForUser(from: session.shortID).count
+    }
+
+    /// Every board key: the unfiled board and each folder's.
+    var allBoardKeys: [String] { ["unfiled"] + folders.map(\.id.uuidString) }
+
+    /// The user read what agents in board `key` sent them (the Team tab is on screen).
+    func markUserRead(_ key: String) {
+        let unread = board(key).unreadForUser()
+        guard !unread.isEmpty else { return }
+        updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: Board.user) }
+        updateBadge()
+    }
+
+    /// Selects `session` and opens the inspector on its Team tab.
+    func showTeam(_ session: Session) {
+        select(session.id)
+        inspectorTab = .team
+        onShowTeam?(session)
+    }
+
+    /// The user posting from the Team tab. A message to a session is typed
+    /// into it as soon as it waits for input.
     func userPost(_ text: String, key: String, to target: Session?) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         updateBoard(target.map(boardKey) ?? key) {
             $0.post(BoardEntry(kind: target == nil ? .note : .message, from: "You", fromSession: nil,
-                               to: target.map { [$0.shortID] } ?? [], text: clean))
+                               to: target.map { [$0.shortID] } ?? [], text: clean, deliver: target == nil ? nil : true))
         }
+        if let target { pendingDelivery.insert(target.shortID) }
         updateBadge()
     }
 
-    /// Resolves "codex", "2", "3fa2c1d0", "Claude Code", "dev server" or
-    /// "all" (comma-separated) among `scope`, never including the sender.
-    func resolveRecipients(_ spec: String, in scope: [Session], sender: Session?) -> [Session] {
+    /// How a reply to `entry` names its sender: the session's number, or
+    /// "you" for the user; nil when the sender has closed.
+    func replyName(_ entry: BoardEntry) -> String? {
+        guard let id = entry.fromSession else { return Board.user }
+        return sessions.first { $0.shortID == id }.map { "\($0.number)" }
+    }
+
+    /// The session `key` names exactly by number or id, in any folder.
+    func sessionByNumberOrID(_ key: String) -> Session? {
+        if key.count < 8, let n = Int(key), let s = sessions.first(where: { $0.number == n }) { return s }
+        let lower = key.lowercased()
+        if let s = sessions.first(where: { $0.shortID == lower }) { return s }
+        guard lower.count >= 4, lower.allSatisfy(\.isHexDigit) else { return nil }
+        let prefixed = sessions.filter { $0.shortID.hasPrefix(lower) }
+        return prefixed.count == 1 ? prefixed[0] : nil
+    }
+
+    /// Resolves "codex", "2", "3fa2c1d0", "Claude Code", "dev server", "all"
+    /// or "you" (comma-separated) among `scope`, never including the sender.
+    /// A number or id reaches a session in any folder; "you" is the user.
+    func resolveRecipients(_ spec: String, in scope: [Session], sender: Session?) -> (sessions: [Session], user: Bool) {
         var found: [Session] = []
+        var user = false
         for raw in spec.split(separator: ",") {
             let key = raw.trimmingCharacters(in: .whitespaces).lowercased()
             let matches: [Session]
-            if key == "all" || key == "everyone" {
+            if Board.namesUser(key) {
+                user = true
+                continue
+            } else if key == "all" || key == "everyone" {
                 matches = scope
             } else if let s = session(matching: key), scope.contains(where: { $0.id == s.id }) {
+                matches = [s]
+            } else if let s = sessionByNumberOrID(key) {
                 matches = [s]
             } else {
                 matches = scope.filter { s in
@@ -989,7 +1054,45 @@ extension SessionStore {
             }
             for m in matches where m.id != sender?.id && !found.contains(where: { $0.id == m.id }) { found.append(m) }
         }
-        return found
+        return (found, user)
+    }
+
+    /// `relay inbox --from WHO`: which messages WHO sent. "you" is the user;
+    /// otherwise a session as `relay msg` names one, or the sender's name.
+    func senderFilter(_ spec: String?) -> ((BoardEntry) -> Bool)? {
+        guard let spec = spec?.trimmingCharacters(in: .whitespaces), !spec.isEmpty else { return nil }
+        if Board.namesUser(spec) { return { $0.fromSession == nil } }
+        let ids = Set(resolveRecipients(spec, in: sessions, sender: nil).sessions.map(\.shortID))
+        let lower = spec.lowercased()
+        return { e in e.fromSession.map(ids.contains) ?? false || e.from.lowercased().hasPrefix(lower) }
+    }
+
+    /// The pane in `session` an agent waits in, if any.
+    private func waitingPane(_ session: Session) -> Pane? {
+        session.panes.first { if case .agentWaiting = $0.activity { true } else { false } }
+    }
+
+    /// Types queued messages into each agent that has been waiting for input
+    /// since the last tick, unless its screen asks a question (a permission
+    /// menu, y/n): Return would answer it. They stay queued until then.
+    func deliverPendingMessages() {
+        for id in pendingDelivery {
+            guard let session = sessions.first(where: { $0.shortID == id }) else {
+                pendingDelivery.remove(id); deliveryArmed.remove(id); continue
+            }
+            let key = boardKey(for: session)
+            let pending = board(key).pendingDeliveries(for: id)
+            guard !pending.isEmpty else { pendingDelivery.remove(id); deliveryArmed.remove(id); continue }
+            guard let pane = waitingPane(session),
+                  !PromptGuard.isAskingQuestion(screen: pane.screenText(lines: 40)) else {
+                deliveryArmed.remove(id); continue
+            }
+            // Waiting on two ticks in a row: the agent has settled.
+            guard deliveryArmed.contains(id) else { deliveryArmed.insert(id); continue }
+            updateBoard(key) { $0.markRead(Set(pending.map(\.id)), by: id) }
+            pane.send(command: Board.deliveryText(pending, replyTo: replyName))
+            pendingDelivery.remove(id); deliveryArmed.remove(id)
+        }
     }
 
     func handleTeam(_ request: ControlRequest) -> ControlResponse {
@@ -1000,7 +1103,7 @@ extension SessionStore {
             key = boardKey(for: sender)
         } else if let name = request.folder, let folder = folder(named: name) {
             key = folder.id.uuidString
-        } else if request.command == .message {
+        } else if request.command == .message || request.command == .inbox {
             key = "unfiled"
         } else {
             return .failure("run this inside a Relay session, or pass --folder NAME")
@@ -1022,34 +1125,68 @@ extension SessionStore {
         case .message:
             guard let text = request.text, !text.isEmpty else { return .failure("nothing to send") }
             // From outside Relay (the user), any session can be named.
-            let recipients = resolveRecipients(request.recipients ?? "", in: sender == nil ? sessions : scope, sender: sender)
-            guard !recipients.isEmpty else {
+            let (recipients, toUser) = resolveRecipients(request.recipients ?? "", in: sender == nil ? sessions : scope, sender: sender)
+            if toUser && sender == nil && recipients.isEmpty { return .failure("that is you: name a session to message") }
+            guard !recipients.isEmpty || toUser else {
                 let names = scope.filter { $0.id != sender?.id }.map(displayName).joined(separator: ", ")
-                return .failure("no recipient matches \"\(request.recipients ?? "")\" in this folder" + (names.isEmpty ? "" : " (try: \(names))"))
+                return .failure("no recipient matches \"\(request.recipients ?? "")\" in this folder"
+                                + (names.isEmpty ? "" : " (try: \(names), or you for the user)")
+                                + "; a session in another folder needs its number")
             }
-            // Recipients may sit in other folders when the user sends from outside.
-            var delivered: [String] = []
+            var sent: [String] = []
+            if toUser, let sender {
+                updateBoard(key) {
+                    $0.post(BoardEntry(kind: .message, from: author, fromSession: sender.shortID, to: [Board.user], text: text))
+                }
+                // The title alone goes to the phone; the text stays on the Mac.
+                Notifier.shared.post(title: "\(author): message for you", body: Board.oneLine(text, 240), sessionID: sender.id)
+                onAttention?(sender)
+                sent.append("you")
+            }
+            // Recipients may sit in other folders (named by number or id).
+            var typed: [String] = [], queued: [String] = []
             for target in recipients {
                 updateBoard(boardKey(for: target)) {
                     $0.post(BoardEntry(kind: .message, from: author, fromSession: sender?.shortID,
-                                       to: [target.shortID], text: text))
+                                       to: [target.shortID], text: text, deliver: request.deliver == true ? true : nil))
                 }
-                if request.deliver == true, case .agentWaiting = target.activity, let pane = target.focusedPane {
-                    pane.send(command: "[Relay message from \(author)] " + text.replacingOccurrences(of: "\n", with: " "))
-                    delivered.append(displayName(target))
+                sent.append(displayName(target))
+                guard request.deliver == true else { continue }
+                pendingDelivery.insert(target.shortID)
+                // Typed now if it is already waiting with a settled, plain prompt.
+                if let pane = waitingPane(target), !PromptGuard.isAskingQuestion(screen: pane.screenText(lines: 40)) {
+                    deliveryArmed.insert(target.shortID)
+                    deliverPendingMessages()
+                    if !pendingDelivery.contains(target.shortID) { typed.append(displayName(target)); continue }
                 }
+                queued.append(displayName(target))
             }
             updateBadge()
-            let list = recipients.map(displayName).joined(separator: ", ")
-            return ControlResponse(text: "sent to \(list)" + (delivered.isEmpty ? "" : "; typed into \(delivered.joined(separator: ", "))"))
+            var reply = "sent to \(sent.joined(separator: ", "))"
+            if !typed.isEmpty { reply += "; typed into \(typed.joined(separator: ", "))" }
+            if !queued.isEmpty { reply += "; \(queued.joined(separator: ", ")) will get it typed in once it waits for input" }
+            return ControlResponse(text: reply)
 
         case .inbox:
-            guard let sender else { return .failure("run this inside a Relay session") }
-            let unread = board(key).unread(for: sender.shortID)
+            let filter = senderFilter(request.from)
+            guard let sender else {
+                // Outside Relay: what agents sent the user, from every folder.
+                var found: [(key: String, entry: BoardEntry)] = []
+                for k in allBoardKeys { found += board(k).unread(for: Board.user, from: filter).map { (k, $0) } }
+                found.sort { $0.entry.at < $1.entry.at }
+                if request.peek != true {
+                    for k in Set(found.map(\.key)) {
+                        let ids = Set(found.filter { $0.key == k }.map(\.entry.id))
+                        updateBoard(k) { $0.markRead(ids, by: Board.user) }
+                    }
+                }
+                updateBadge()
+                return ControlResponse(text: Board.inboxText(found.map(\.entry), replyTo: replyName), count: found.count)
+            }
+            let unread = board(key).unread(for: sender.shortID, from: filter)
             if request.peek != true { updateBoard(key) { $0.markRead(Set(unread.map(\.id)), by: sender.shortID) } }
             updateBadge()
-            if unread.isEmpty { return ControlResponse(text: "No new messages.") }
-            return ControlResponse(text: unread.map { "\($0.from): \($0.text)" }.joined(separator: "\n"))
+            return ControlResponse(text: Board.inboxText(unread, replyTo: replyName), count: unread.count)
 
         case .peers:
             let lines = scope.map { s in

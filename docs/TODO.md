@@ -81,6 +81,16 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       Allow/Deny cards (hooks), Web Push so iPhone shows a banner without
       the ntfy app.
 
+- [x] Agent inbox (tested from inside Relay by Claude Code, two agents
+      talking over it): agents message the user (`relay msg you`;
+      notification, sidebar bubble, Team tab highlight, `relay inbox` outside
+      Relay); `relay inbox --wait [--from WHO] [--timeout S]`; `--deliver`
+      queues until the agent waits and never types into a permission menu,
+      y/n or password prompt (PromptGuard); messages from the Team tab are
+      typed in when the agent waits; read receipts in `relay board` and the
+      Team tab; a number or id reaches a session in another folder; inbox
+      lines carry time and how to reply
+
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
   your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are

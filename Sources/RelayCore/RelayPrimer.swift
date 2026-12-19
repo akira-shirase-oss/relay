@@ -25,8 +25,12 @@ public enum RelayPrimer {
         Read its output with `relay read N -n 40`, wait with `relay wait N`, stop with `relay close N`.
         - Handing work to another agent: `relay new -t "codex: tests" -- codex`, then `relay ask N "task"` \
         (sends it and prints the full reply). The user can watch and step in.
-        - Teamwork with the sessions in your folder: `relay peers`; `relay msg N "text"` (or `codex`, `claude`, `all`); \
-        `relay inbox` for messages to you; `relay share "finding"` for notes others should know; `relay board` to read them.
+        - Teamwork with the sessions in your folder: `relay peers`; `relay msg N "text"` (or `codex`, `claude`, `all`; \
+        add `--deliver` to have it typed into the agent once it waits); `relay inbox` for messages to you, \
+        `relay inbox --wait --from N` to block until N answers; `relay share "finding"` for notes others should know; \
+        `relay board` to read them (it shows whether each message was read).
+        - Reaching the user: `relay msg you "question or report"` puts it in their inbox with a notification; \
+        use it for a decision you need or a result they asked for, not for progress chatter.
         - Shared files: `relay claim PATH --for 1h` before larger edits others might touch, `relay release` when done.
         - Lasting project knowledge: `relay memory` to read it; `relay remember "decision"` for things future agents must know.
         - `relay checks run` runs the project's checks; finished work goes to the user's Review inbox by itself.

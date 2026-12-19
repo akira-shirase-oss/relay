@@ -447,7 +447,21 @@ import Testing
         #expect(try CommandLineParser.parse(["msg", "codex,2", "please", "review", "--deliver"], environment: env)
                 == .request(ControlRequest(command: .message, session: "me", text: "please review", recipients: "codex,2", deliver: true), json: false))
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["msg", "codex"], environment: env) }
-        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["inbox"]) }
+        // Outside Relay, `relay inbox` is the user's own inbox.
+        #expect(try CommandLineParser.parse(["inbox"]) == .request(ControlRequest(command: .inbox), json: false))
+        #expect(try CommandLineParser.parse(["inbox", "--peek"], environment: env)
+                == .request(ControlRequest(command: .inbox, session: "me", peek: true), json: false))
+        var from = ControlRequest(command: .inbox, session: "me")
+        from.from = "codex"
+        #expect(try CommandLineParser.parse(["inbox", "--from", "codex"], environment: env) == .request(from, json: false))
+        #expect(try CommandLineParser.parse(["inbox", "--wait", "--from", "3", "--timeout", "90"], environment: env)
+                == .inboxWait(session: "me", from: "3", timeout: 90))
+        #expect(try CommandLineParser.parse(["inbox", "-w"]) == .inboxWait(session: nil, from: nil, timeout: 600))
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["inbox", "--wait", "--peek"], environment: env) }
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["inbox", "--timeout", "soon"], environment: env) }
+        #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["inbox", "--bogus"], environment: env) }
+        #expect(try CommandLineParser.parse(["msg", "you", "need", "a", "decision"], environment: env)
+                == .request(ControlRequest(command: .message, session: "me", text: "need a decision", recipients: "you", deliver: false), json: false))
         #expect(throws: CLIUsageError.self) { try CommandLineParser.parse(["board"]) }
         #expect(try CommandLineParser.parse(["board", "--folder", "api"])
                 == .request(ControlRequest(command: .board, lines: 30, folder: "api"), json: false))
@@ -1204,6 +1218,44 @@ import Testing
     }
 }
 
+@Suite struct PromptGuardTests {
+    @Test func permissionMenusAndQuestionsAreNeverTypedInto() {
+        let claude = """
+         Bash command
+           swift test
+         Do you want to proceed?
+         ❯ 1. Yes
+           2. Yes, and don't ask again for swift test commands
+           3. No, and tell Claude what to do differently (esc)
+        """
+        #expect(PromptGuard.isAskingQuestion(screen: claude))
+        let trust = "Trust this repository?\n ❯ No, exit\n   Yes, I trust this repository\n enter to confirm · esc to cancel"
+        #expect(PromptGuard.isAskingQuestion(screen: trust))
+        let codex = "Would you like to run the following command?\n  $ rm -rf build\n› 1. Yes, proceed (y)\n  2. No, and tell Codex what to do differently (esc)"
+        #expect(PromptGuard.isAskingQuestion(screen: codex))
+        #expect(PromptGuard.isAskingQuestion(screen: "Overwrite config.json? [y/N]"))
+        #expect(PromptGuard.isAskingQuestion(screen: "Enter passphrase for key '/Users/x/.ssh/id_ed25519':"))
+        #expect(PromptGuard.isAskingQuestion(screen: "[sudo] password for x:"))
+    }
+
+    @Test func anIdlePromptIsClear() {
+        let claude = """
+        ⏺ Done. The tests pass (98).
+
+        ────────────────────────────────────────────
+        ❯ Try "edit <filepath> to…"
+        ────────────────────────────────────────────
+          ⏵⏵ auto mode on (shift+tab to cycle) · ← 4 agents
+        """
+        #expect(!PromptGuard.isAskingQuestion(screen: claude))
+        #expect(!PromptGuard.isAskingQuestion(screen: "› Implement {feature}\n\n  100% context left · ? for shortcuts"))
+        #expect(!PromptGuard.isAskingQuestion(screen: ""))
+        // Only the bottom of the screen counts: an old question scrolled away.
+        let old = "Do you want to proceed?\n" + (1...12).map { "line \($0)" }.joined(separator: "\n")
+        #expect(!PromptGuard.isAskingQuestion(screen: old))
+    }
+}
+
 @Suite struct PrimerTests {
     @Test func tellsTheAgentWhereItIsAndWhoElseWorks() {
         let t = RelayPrimer.text(number: 3, name: "api \"work\"", folder: "shop", peers: [
@@ -1213,7 +1265,8 @@ import Testing
         #expect(t.contains("session #3 \"api work\" in the folder \"shop\""))
         #expect(t.contains("- #5 tests (codex): waiting") && !t.contains("- #3"))
         #expect(t.contains("relay new -t") && t.contains("relay ask N") && t.contains("relay claim"))
-        #expect(t.count < 3_000)
+        #expect(t.contains("relay msg you") && t.contains("relay inbox --wait") && t.contains("--deliver"))
+        #expect(t.count < 3_500)
     }
 
     @Test func flagsPerAgent() {
@@ -1290,6 +1343,58 @@ import Testing
         #expect(UntrustedText.clean("a\nb\tc\rd", multiline: false) == "a b c d")
         #expect(UntrustedText.clean("file\u{202E}txt.exe") == "filetxt.exe")
         #expect(UntrustedText.clean("API → /v2 ✓ ünïcode 日本") == "API → /v2 ✓ ünïcode 日本")
+    }
+
+    @Test func messagesForTheUser() {
+        var board = Board()
+        #expect(Board.namesUser("you") && Board.namesUser(" User ") && !Board.namesUser("codex") && !Board.namesUser("2"))
+        board.post(BoardEntry(kind: .message, from: "Codex #3", fromSession: "c", to: [Board.user], text: "pick A or B?"))
+        board.post(BoardEntry(kind: .message, from: "Claude Code #1", fromSession: "a", to: [Board.user], text: "done"))
+        board.post(BoardEntry(kind: .message, from: "Claude Code #1", fromSession: "a", to: ["c"], text: "not for the user"))
+        #expect(board.unreadForUser().map(\.text) == ["pick A or B?", "done"])
+        #expect(board.unreadForUser(from: "c").map(\.text) == ["pick A or B?"])
+        board.markRead(Set(board.unreadForUser(from: "c").map(\.id)), by: Board.user)
+        #expect(board.unreadForUser().map(\.text) == ["done"])
+        #expect(board.timeline(last: 10).contains("Codex #3 → You: pick A or B?  (read)"))
+    }
+
+    @Test func readReceiptsAndQueuedDelivery() throws {
+        var board = Board()
+        board.post(BoardEntry(kind: .message, from: "You", fromSession: nil, to: ["b"], text: "after this, run the tests", deliver: true))
+        board.post(BoardEntry(kind: .message, from: "Codex #2", fromSession: "c", to: ["b"], text: "fyi only"))
+        #expect(board.pendingDeliveries(for: "b").map(\.text) == ["after this, run the tests"])
+        #expect(board.pendingDeliveries(for: "c").isEmpty)
+        let timeline = board.timeline(last: 10) { $0 == "b" ? "Claude Code #1" : $0 }
+        #expect(timeline.contains("You → Claude Code #1: after this, run the tests  (unread, to be typed in)"))
+        #expect(timeline.contains("Codex #2 → Claude Code #1: fyi only  (unread)"))
+        // Typed in: read, so neither the hook context nor the inbox repeats it.
+        board.markRead(Set(board.pendingDeliveries(for: "b").map(\.id)), by: "b")
+        #expect(board.pendingDeliveries(for: "b").isEmpty)
+        #expect(board.unread(for: "b").map(\.text) == ["fyi only"])
+        #expect(board.entries[0].isRead && !board.entries[1].isRead)
+        // A filter picks one sender's messages.
+        #expect(board.unread(for: "b", from: { $0.fromSession == "c" }).count == 1)
+        #expect(board.unread(for: "b", from: { $0.fromSession == nil }).isEmpty)
+        // Old boards (no deliver field) still load.
+        let old = #"{"entries":[{"id":"6B1D7E39-6C34-4E2F-9C1A-1D2E3F405162","at":0,"kind":"message","from":"x","to":["b"],"text":"hi","readBy":[]}]}"#
+        let decoded = try JSONDecoder().decode(Board.self, from: Data(old.utf8))
+        #expect(decoded.entries.first?.deliver == nil && decoded.unread(for: "b").count == 1)
+    }
+
+    @Test func inboxAndDeliveryTextSayHowToReply() {
+        let a = BoardEntry(at: Date(timeIntervalSince1970: 0), kind: .message, from: "Codex #3", fromSession: "c",
+                           to: ["b"], text: "tests pass\non main")
+        let b = BoardEntry(kind: .message, from: "You", fromSession: nil, to: ["b"], text: "ship it")
+        #expect(Board.inboxText([], replyTo: { _ in nil }) == "No new messages.")
+        let inbox = Board.inboxText([a, b]) { $0.fromSession == "c" ? "3" : "you" }
+        #expect(inbox.contains("] Codex #3: tests pass\non main"))
+        #expect(inbox.hasSuffix("(reply: relay msg you \"…\")"), "the reply hint names the newest sender")
+        let typed = Board.deliveryText([a, b]) { $0.fromSession == "c" ? "3" : nil }
+        #expect(!typed.contains("\n"), "one line, so it is submitted once")
+        #expect(typed.hasPrefix("[Relay message from Codex #3] tests pass on main (reply with: relay msg 3 \"…\")"))
+        #expect(typed.hasSuffix("[Relay message from You] ship it"))
+        let evil = BoardEntry(kind: .message, from: "x", fromSession: nil, to: ["b"], text: "a\u{1B}[2Jb\rc")
+        #expect(Board.deliveryText([evil]) { _ in nil } == "[Relay message from x] ab c")
     }
 
     @Test func theBoardStoresCleanText() {

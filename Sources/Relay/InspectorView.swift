@@ -55,14 +55,14 @@ struct InspectorView: View {
 
     @Bindable var store: SessionStore
     var changes: ChangesModel
-    @State private var tab: Tab = .blocks
     @State private var openDiff: FileChange?
+    private var tab: Tab { store.inspectorTab }
 
     private var pane: Pane? { store.selected?.focusedPane }
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("", selection: $tab) {
+            Picker("", selection: $store.inspectorTab) {
                 ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) }
             }
             .pickerStyle(.segmented)
@@ -77,7 +77,7 @@ struct InspectorView: View {
             }
         }
         .frame(minWidth: 240)
-        .onChange(of: tab) { _, newTab in
+        .onChange(of: store.inspectorTab) { _, newTab in
             if newTab == .changes { changes.refresh(directory: pane?.directory) }
         }
         .sheet(item: $openDiff) { file in
@@ -429,7 +429,7 @@ private struct TeamView: View {
             if board.entries.isEmpty {
                 VStack(spacing: 6) {
                     Text("No shared notes yet").font(.system(size: 13, weight: .medium))
-                    Text("Agents in this folder share findings with relay share and message each other with relay msg. You can post here too.")
+                    Text("Agents in this folder share findings with relay share and message each other (or you) with relay msg. You can post here too.")
                         .font(.system(size: 12)).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -440,8 +440,16 @@ private struct TeamView: View {
                     }
                     .listStyle(.plain)
                     .scrollContentBackground(.hidden)
-                    .onAppear { proxy.scrollTo(board.entries.last?.id, anchor: .bottom) }
-                    .onChange(of: board.entries.count) { _, _ in proxy.scrollTo(board.entries.last?.id, anchor: .bottom) }
+                    .onAppear {
+                        proxy.scrollTo(board.entries.last?.id, anchor: .bottom)
+                        markRead(key)
+                    }
+                    .onChange(of: board.entries.count) { _, _ in
+                        proxy.scrollTo(board.entries.last?.id, anchor: .bottom)
+                        markRead(key)
+                    }
+                    .onChange(of: store.inspectorOpen) { _, _ in markRead(key) }
+                    .onChange(of: key) { _, newKey in markRead(newKey) }
                 }
             }
             Divider()
@@ -453,7 +461,7 @@ private struct TeamView: View {
                 .labelsHidden()
                 .controlSize(.small)
                 HStack(spacing: 6) {
-                    TextField(target == nil ? "Share a note…" : "Message…", text: $draft, axis: .vertical)
+                    TextField(target == nil ? "Share a note…" : "Message (typed in when it waits)…", text: $draft, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...4)
                         .onSubmit(send)
@@ -467,7 +475,15 @@ private struct TeamView: View {
     }
 
     private var names: [String: String] {
-        Dictionary(uniqueKeysWithValues: store.sessions.map { ($0.shortID, store.displayName($0)) })
+        var names = Dictionary(uniqueKeysWithValues: store.sessions.map { ($0.shortID, store.displayName($0)) })
+        names[Board.user] = "You"
+        return names
+    }
+
+    /// Messages agents sent the user count as read once they are on screen.
+    private func markRead(_ key: String) {
+        guard store.inspectorOpen, store.inspectorTab == .team, !showMemory else { return }
+        store.markUserRead(key)
     }
 
     private func send() {
@@ -481,23 +497,34 @@ private struct EntryRow: View {
     let entry: BoardEntry
     let names: [String: String]
 
+    private var forUser: Bool { entry.kind == .message && entry.to.contains(Board.user) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 4) {
-                Image(systemName: entry.kind == .note ? "note.text" : "envelope")
-                    .font(.system(size: 9)).foregroundStyle(.secondary)
+                Image(systemName: entry.kind == .note ? "note.text" : forUser ? "bubble.left.fill" : "envelope")
+                    .font(.system(size: 9)).foregroundStyle(forUser ? Self.forUserColor : .secondary)
                 Text(entry.from).font(.system(size: 11, weight: .semibold))
                 if entry.kind == .message {
                     Text("→ " + entry.to.map { names[$0] ?? $0 }.joined(separator: ", "))
                         .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if entry.kind == .message && !forUser {
+                    Image(systemName: entry.isRead ? "checkmark" : entry.deliver == true ? "clock" : "circle")
+                        .font(.system(size: 8.5)).foregroundStyle(.tertiary)
+                        .help(entry.isRead ? "Read" : entry.deliver == true ? "Typed in once the agent waits for input" : "Not read yet")
+                }
                 Text(entry.at, style: .time).font(.system(size: 10)).foregroundStyle(.tertiary)
             }
             Text(entry.text).font(.system(size: 12)).textSelection(.enabled)
         }
         .padding(.vertical, 3)
+        .padding(.horizontal, forUser ? 6 : 0)
+        .background(forUser ? RoundedRectangle(cornerRadius: 6).fill(Self.forUserColor.opacity(0.10)) : nil)
     }
+
+    private static let forUserColor = Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint
 }
 
 /// The project's memory: what every new agent here is told.

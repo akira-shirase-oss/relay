@@ -78,6 +78,9 @@ public struct ControlRequest: Codable, Equatable, Sendable {
     public var duration: Double?
     /// For `inbox`: leave the messages unread.
     public var peek: Bool?
+    /// For `inbox`: only messages from this sender (a session, as `relay
+    /// msg` names one, or "you" for the user).
+    public var from: String?
 
     public init(command: Command, session: String? = nil, directory: String? = nil, title: String? = nil,
                 text: String? = nil, lines: Int? = nil, focus: Bool? = nil, parent: String? = nil,
@@ -157,15 +160,18 @@ public struct ControlResponse: Codable, Equatable, Sendable {
     public var sessions: [SessionInfo]?
     public var folders: [Folder]?
     public var text: String?
+    /// For `inbox`: how many messages `text` holds.
+    public var count: Int?
 
     public init(ok: Bool = true, error: String? = nil, session: SessionInfo? = nil,
-                sessions: [SessionInfo]? = nil, folders: [Folder]? = nil, text: String? = nil) {
+                sessions: [SessionInfo]? = nil, folders: [Folder]? = nil, text: String? = nil, count: Int? = nil) {
         self.ok = ok
         self.error = error
         self.session = session
         self.sessions = sessions
         self.folders = folders
         self.text = text
+        self.count = count
     }
 
     public static func failure(_ message: String) -> ControlResponse { ControlResponse(ok: false, error: message) }

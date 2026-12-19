@@ -214,7 +214,17 @@ struct SidebarView: View {
             }
             Spacer(minLength: 4)
             let unread = store.unreadCount(session)
-            if unread > 0 {
+            let forYou = store.userUnreadCount(session)
+            if forYou > 0 {
+                Button { store.showTeam(session) } label: {
+                    Label("\(forYou)", systemImage: "bubble.left.fill")
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Self.waitingColor)
+                }
+                .buttonStyle(.plain)
+                .help("\(forYou) message\(forYou == 1 ? "" : "s") for you: click to read")
+            } else if unread > 0 {
                 Label("\(unread)", systemImage: "envelope.fill")
                     .labelStyle(.titleAndIcon)
                     .font(.system(size: 10, weight: .semibold))
@@ -576,7 +586,7 @@ private struct CompactRail: View {
                                 .overlay(RoundedRectangle(cornerRadius: 9)
                                     .stroke(selected ? Color.white.opacity(0.25) : .clear, lineWidth: 1))
                                 .overlay(alignment: .topTrailing) {
-                                    if store.unreadCount(session) > 0 {
+                                    if store.unreadCount(session) > 0 || store.userUnreadCount(session) > 0 {
                                         Circle().fill(Color(red: 0.93, green: 0.73, blue: 0.30)).frame(width: 7, height: 7)
                                     }
                                 }

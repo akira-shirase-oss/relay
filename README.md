@@ -64,7 +64,14 @@ sidebar.
   (`relay share`), message each other by name (`relay msg codex "review api/"`),
   and read their inbox; with Relay's hooks, Claude Code receives the folder's
   notes and its unread messages as context on every prompt. The inspector's
-  **Team** tab shows the timeline and lets you post or message an agent.
+  **Team** tab shows the timeline (with read receipts) and lets you post or
+  message an agent; your message is typed in once it waits for input.
+- **Agents can ask you.** `relay msg you "SQLite or JSON?"` puts a message in
+  your inbox: a notification, a speech-bubble count on the agent's sidebar row
+  (click it to read in the Team tab), and `relay inbox` from any terminal.
+  `relay inbox --wait --from codex` lets one agent block until another
+  answers. `--deliver` queues a message until the agent waits, and Relay
+  never types into a permission menu, a y/n question or a password prompt.
 - **Exact agent status.** `relay hooks install claude --write` (and `codex`)
   makes Claude Code and Codex report working / needs you / finished
   themselves, replacing the silence guess. Hooks do nothing outside Relay.
@@ -180,8 +187,10 @@ relay folder new Backend -d ./api                # folders, linked to a director
 relay workflow save dev --sessions 1,2,3         # save running sessions as a workflow
 relay workflow run dev                           # start them again
 relay share "API moved to /v2"                   # a note on the folder's board
-relay msg codex "please review api/" --deliver   # message an agent (typed in if it is waiting)
-relay inbox / relay peers / relay board          # messages, who is here, the timeline
+relay msg codex "please review api/" --deliver   # message an agent (typed in once it waits)
+relay msg you "need a decision: A or B?"         # from an agent: message the user
+relay inbox --wait --from codex --timeout 600    # block until codex answers
+relay inbox / relay peers / relay board          # messages, who is here, the timeline (read receipts)
 relay status waiting "needs a decision"          # report status from a script
 relay prompt save review "Review the diff for security issues"
 relay new --ssh devbox -- claude                 # an agent on another machine

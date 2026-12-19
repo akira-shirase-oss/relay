@@ -119,6 +119,12 @@ private struct SessionCard: View {
                     Label("\(unread)", systemImage: "envelope.fill").font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint)
                 }
+                let forYou = store.userUnreadCount(session)
+                if forYou > 0 {
+                    Label("\(forYou)", systemImage: "bubble.left.fill").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint)
+                        .help("\(forYou) message\(forYou == 1 ? "" : "s") for you")
+                }
                 if let elapsed { Text(elapsed).font(.system(size: 10.5, design: .monospaced)).foregroundStyle(.secondary) }
             }
             Text(session.focusedPane?.limitNote.map { "⚠ " + $0 } ?? session.subtitle).font(.system(size: 11.5))
