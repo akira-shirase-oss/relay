@@ -47,6 +47,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self?.store.handle(request) ?? .failure("Relay is shutting down")
         }
         do { try server.start(); controlServer = server } catch { NSLog("Relay: relay command disabled: \(error)") }
+        // Remote Control (off until turned on in Settings): the phone's
+        // commands take the same path as the relay command's.
+        store.onAttention = { session in RemoteLink.shared.sessionNeedsAttention(session.shortID) }
+        RemoteLink.shared.start { [weak self] request in
+            self?.store.handle(request) ?? .failure("Relay is shutting down")
+        }
 
         windowController = MainWindowController(store: store)
         hotKey = GlobalHotKey { [weak self] in

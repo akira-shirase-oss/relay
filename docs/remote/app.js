@@ -1,0 +1,242 @@
+// Relay Remote Control page. Text from the Mac is only ever put in the page
+// with textContent; it is never parsed as HTML.
+import { channel, seal, open, parseFragment, b64urlEncode, b64urlDecode, commandID } from './relay-remote.js';
+
+const $ = (id) => document.getElementById(id);
+const STORE = 'relay-remote-pairing';
+const KEYS = [
+  ['1', '1'], ['2', '2'], ['3', '3'], ['enter', 'Return'], ['esc', 'Esc'],
+  ['up', '↑'], ['down', '↓'], ['tab', 'Tab'], ['y', 'y'], ['n', 'n'], ['ctrl-c', 'Ctrl-C'],
+];
+
+let ch = null;
+let source = null;
+let sessions = [];
+let host = '';
+let screens = new Map();
+let current = null; // session id shown in detail
+let lastState = 0;
+let waitTimer = null;
+
+// ---- Pairing ------------------------------------------------------------
+
+function loadPairing() {
+  if (location.hash.length > 1) {
+    const p = parseFragment(location.hash);
+    // Take the key out of the address bar and history.
+    history.replaceState(null, '', location.pathname);
+    if (p) {
+      localStorage.setItem(STORE, JSON.stringify({ secret: b64urlEncode(p.secret), server: p.server }));
+      return p;
+    }
+    notice('That pairing link is not valid. Scan the code again.');
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (saved) return { secret: b64urlDecode(saved.secret), server: saved.server };
+  } catch { /* fall through */ }
+  return null;
+}
+
+$('unpair').addEventListener('click', () => {
+  if (!confirm('Unpair this phone? You will need to scan the code on your Mac again.')) return;
+  localStorage.removeItem(STORE);
+  source?.close();
+  location.reload();
+});
+
+// ---- Connection ----------------------------------------------------------
+
+function connect() {
+  source?.close();
+  setDot('connecting');
+  source = new EventSource(`${ch.server}/${ch.macTopic}/sse`);
+  source.addEventListener('open', () => { setDot('connecting'); hello(); });
+  source.addEventListener('message', async (event) => {
+    let outer;
+    try { outer = JSON.parse(event.data); } catch { return; }
+    if (outer.event !== 'message' || typeof outer.message !== 'string') return;
+    const msg = await open(outer.message, ch.macKey, ch.macTopic);
+    if (!msg || typeof msg.t !== 'number' || Date.now() - msg.t > 10 * 60 * 1000) return;
+    receive(msg);
+  });
+  source.addEventListener('error', () => setDot('offline'));
+}
+
+async function send(command) {
+  const body = await seal({ ...command, n: commandID(), t: Date.now() }, ch.phoneKey, ch.phoneTopic);
+  try {
+    const r = await fetch(`${ch.server}/${ch.phoneTopic}`, { method: 'POST', body, headers: { Priority: 'min' } });
+    if (!r.ok) notice(r.status === 429 ? 'The ntfy server is rate-limiting. Try again in a minute.' : `The ntfy server answered ${r.status}.`);
+  } catch {
+    notice('Could not reach the ntfy server. Check your connection.');
+  }
+}
+
+let lastHello = 0;
+function hello() {
+  // ntfy's stream also sends a named "open" event: one hello is enough.
+  if (Date.now() - lastHello < 2000) return;
+  lastHello = Date.now();
+  send({ k: 'hello' });
+  clearTimeout(waitTimer);
+  waitTimer = setTimeout(() => {
+    if (Date.now() - lastState > 9000) {
+      setDot('offline');
+      notice('Your Mac did not answer. Is Relay open, with Remote Control on?');
+    }
+  }, 9000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !ch) return;
+  if (!source || source.readyState === EventSource.CLOSED) connect(); else hello();
+});
+
+function receive(msg) {
+  switch (msg.k) {
+    case 'state':
+      lastState = Date.now();
+      clearTimeout(waitTimer);
+      hideNotice();
+      setDot('online');
+      host = String(msg.host || 'Mac');
+      sessions = Array.isArray(msg.sessions) ? msg.sessions : [];
+      render();
+      break;
+    case 'screen':
+      if (typeof msg.s === 'string' && typeof msg.text === 'string') {
+        screens.set(msg.s, msg.text);
+        if (msg.s === current) renderScreen();
+      }
+      break;
+    case 'notice':
+      notice(String(msg.text || ''));
+      break;
+  }
+}
+
+// ---- Views ---------------------------------------------------------------
+
+const ORDER = { waiting: 0, working: 1, running: 2, idle: 3, exited: 4 };
+const LABEL = { waiting: 'needs you', working: 'working', running: 'running', idle: 'idle', exited: 'exited' };
+
+function render() {
+  const s = current && sessions.find((x) => x.id === current);
+  if (current && !s) current = null;
+  current ? renderDetail(s) : renderList();
+}
+
+function renderList() {
+  $('back').hidden = true;
+  $('detail').hidden = true;
+  $('title').textContent = 'Relay';
+  const waiting = sessions.filter((s) => s.state === 'waiting').length;
+  $('subtitle').textContent = `${host} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}` +
+    (waiting ? ` · ${waiting} need${waiting === 1 ? 's' : ''} you` : '');
+  const list = $('list');
+  list.replaceChildren();
+  const sorted = [...sessions].sort((a, b) => (ORDER[a.state] ?? 5) - (ORDER[b.state] ?? 5) || a.number - b.number);
+  if (!sorted.length) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'No sessions are open on your Mac.';
+    list.append(p);
+  }
+  for (const s of sorted) {
+    const card = document.createElement('button');
+    card.className = `card ${s.state}`;
+    const top = document.createElement('div');
+    top.className = 'row';
+    const name = document.createElement('strong');
+    name.textContent = `${s.number}  ${s.title}`;
+    const chip = document.createElement('span');
+    chip.className = `chip ${s.state}`;
+    chip.textContent = LABEL[s.state] || s.state;
+    top.append(name, chip);
+    card.append(top);
+    const sub = [s.agent, s.folder].filter(Boolean).join(' · ');
+    const detail = s.detail || '';
+    if (sub || detail) {
+      const p = document.createElement('p');
+      p.textContent = [sub, detail].filter(Boolean).join(' — ');
+      card.append(p);
+    }
+    card.addEventListener('click', () => openSession(s.id));
+    list.append(card);
+  }
+  list.hidden = false;
+}
+
+function openSession(id) {
+  current = id;
+  render();
+  send({ k: 'screen', s: id });
+  window.scrollTo(0, 0);
+}
+
+function renderDetail(s) {
+  $('list').hidden = true;
+  $('back').hidden = false;
+  $('title').textContent = `${s.number}  ${s.title}`;
+  $('subtitle').textContent = [LABEL[s.state] || s.state, s.agent, s.detail].filter(Boolean).join(' · ');
+  $('detail').hidden = false;
+  $('detail').dataset.state = s.state;
+  renderScreen();
+}
+
+function renderScreen() {
+  const pre = $('screen');
+  const text = screens.get(current);
+  pre.textContent = text ?? 'Loading the screen…';
+  pre.scrollTop = pre.scrollHeight;
+}
+
+$('back').addEventListener('click', () => { current = null; render(); });
+
+for (const [key, label] of KEYS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.className = key === 'ctrl-c' ? 'key danger' : 'key';
+  b.addEventListener('click', () => {
+    if (!current) return;
+    if (key === 'ctrl-c' && !confirm('Send Ctrl-C? It interrupts what is running.')) return;
+    send({ k: 'key', s: current, key });
+    flash(b);
+  });
+  $('keys').append(b);
+}
+
+$('reply').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('text').value;
+  if (!current) return;
+  send({ k: 'text', s: current, text, enter: true });
+  $('text').value = '';
+  flash($('send'));
+});
+$('text').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('reply').requestSubmit(); }
+});
+
+// ---- Bits ----------------------------------------------------------------
+
+function setDot(state) { $('dot').className = `dot ${state}`; }
+function flash(el) { el.classList.add('sent'); setTimeout(() => el.classList.remove('sent'), 400); }
+function notice(text) { const n = $('notice'); n.textContent = text; n.hidden = !text; }
+function hideNotice() { $('notice').hidden = true; }
+
+// ---- Start ---------------------------------------------------------------
+
+const pairing = loadPairing();
+if (!pairing) {
+  $('unpaired').hidden = false;
+  setDot('offline');
+} else {
+  ch = await channel(pairing);
+  $('fingerprint').textContent = `Code ${ch.fingerprint} · must match your Mac`;
+  $('unpair').hidden = false;
+  $('subtitle').textContent = 'Connecting…';
+  connect();
+}

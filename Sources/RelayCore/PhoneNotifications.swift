@@ -16,7 +16,8 @@ public enum PhoneNotifications {
 
     /// The request for one notification. Text is reduced to one short line
     /// without code-like content.
-    public static func request(topic: URL, title: String, session: String, urgent: Bool) -> URLRequest {
+    /// `click`: the page a tap opens (Remote Control, when it is on).
+    public static func request(topic: URL, title: String, session: String, urgent: Bool, click: URL? = nil) -> URLRequest {
         var request = URLRequest(url: topic, timeoutInterval: 15)
         request.httpMethod = "POST"
         let clean = { (s: String) -> String in
@@ -29,6 +30,7 @@ public enum PhoneNotifications {
                          forHTTPHeaderField: "Title")
         request.setValue(urgent ? "high" : "default", forHTTPHeaderField: "Priority")
         request.setValue("robot", forHTTPHeaderField: "Tags")
+        if let click { request.setValue(click.absoluteString, forHTTPHeaderField: "Click") }
         request.httpBody = Data("Relay · \(clean(session))".utf8)
         return request
     }

@@ -54,6 +54,8 @@ private struct SettingsView: View {
 
             PhoneSection()
 
+            RemoteSection()
+
             Section {
                 Toggle("Restore sessions at launch", isOn: Binding(get: { store.restoreEnabled }, set: { store.restoreEnabled = $0 }))
                 Toggle("Resume agent conversations", isOn: Binding(get: { store.resumeAgents }, set: { store.resumeAgents = $0 }))
@@ -143,6 +145,104 @@ private struct PhoneSection: View {
 
     private func saveQuiet() {
         PhoneSender.shared.quietHours = quiet ? QuietHours(start: quietStart, end: quietEnd) : nil
+    }
+}
+
+/// Settings ▸ Remote Control: drive sessions from the phone, from anywhere.
+private struct RemoteSection: View {
+    @State private var link = RemoteLink.shared
+    @State private var enabled = RemoteLink.shared.enabled
+    @State private var showCode = false
+    @State private var server = RemoteLink.shared.pairing?.server.absoluteString ?? RemotePairing.defaultServer.absoluteString
+    @State private var serverError = ""
+
+    var body: some View {
+        Section {
+            Toggle("Control Relay from my phone", isOn: $enabled)
+                .onChange(of: enabled) { _, v in RemoteLink.shared.enabled = v }
+            if enabled, let pairing = link.pairing {
+                HStack {
+                    Circle().fill(statusColor).frame(width: 8, height: 8)
+                    Text(statusText).font(.system(size: 12))
+                    Spacer()
+                    Text("Code \(pairing.fingerprint)").font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button(showCode ? "Hide Pairing Code" : "Pair a Phone…") { showCode.toggle() }
+                    Button("Unpair All Phones") { RemoteLink.shared.replacePairing(server: pairing.server); showCode = false }
+                        .help("Makes a new key: phones paired before can no longer connect.")
+                }
+                if showCode, let image = link.qrImage() {
+                    HStack(alignment: .top, spacing: 14) {
+                        Image(nsImage: image).interpolation(.none).resizable().frame(width: 180, height: 180)
+                            .padding(8).background(Color.white).clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Scan with your phone's camera, then add the page to your Home Screen.")
+                                .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+                            Text("Anyone with this code can type in your sessions. Don't share or photograph it.")
+                                .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                            Button("Copy Link") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(pairing.link.absoluteString, forType: .string)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    TextField("ntfy server", text: $server, prompt: Text(RemotePairing.defaultServer.absoluteString))
+                        .onSubmit(applyServer)
+                    Button("Use") { applyServer() }
+                        .disabled(server.trimmingCharacters(in: .whitespaces) == pairing.server.absoluteString)
+                }
+                if !serverError.isEmpty { Text(serverError).font(.system(size: 11)).foregroundStyle(.orange) }
+                if !link.log.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(link.log.prefix(8)) { entry in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(entry.at.formatted(date: .omitted, time: .shortened)).foregroundStyle(.tertiary)
+                                    .frame(width: 64, alignment: .leading)
+                                Text(entry.text).lineLimit(1).truncationMode(.tail)
+                            }
+                            .font(.system(size: 11))
+                        }
+                    }
+                }
+            }
+            Text("Your phone lists your sessions, shows their screens, presses keys (approve a prompt with 1 or Return) and types replies, from anywhere. Messages go through the ntfy server end-to-end encrypted: it sees only random topic names and scrambled data. Your Mac opens no port. Every action from the phone is listed here. ntfy.sh limits free use; for heavy use, run your own ntfy server and enter its address.")
+                .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+        } header: { Text("Remote Control") }
+    }
+
+    private var statusColor: Color {
+        switch link.status {
+        case .connected: .green
+        case .connecting: .yellow
+        case .failed: .orange
+        case .off: .gray
+        }
+    }
+
+    private var statusText: String {
+        switch link.status {
+        case .connected:
+            if let seen = link.lastSeen { "Connected · phone active \(seen.formatted(.relative(presentation: .named)))" }
+            else { "Connected · waiting for your phone" }
+        case .connecting: "Connecting…"
+        case .failed(let why): "Reconnecting (\(why))"
+        case .off: "Off"
+        }
+    }
+
+    private func applyServer() {
+        guard let url = RemotePairing.validServer(server) else {
+            serverError = "Use an https address (or http to this Mac)."
+            return
+        }
+        serverError = ""
+        server = url.absoluteString
+        // The phone's link names the server: pair again.
+        RemoteLink.shared.replacePairing(server: url)
+        showCode = true
     }
 }
 

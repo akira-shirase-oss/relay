@@ -97,6 +97,43 @@ Every decision is listed in the inspector's **Approvals** tab. There is
 deliberately no command to change the mode: only you can, in Settings.
 
 
+## Remote Control: answer agents from your phone, anywhere
+
+An agent asks for permission while you are away from your desk: approve it
+from your phone instead of walking back to the Mac.
+
+1. Settings ▸ Remote Control ▸ turn on **Control Relay from my phone**.
+2. **Pair a Phone…** shows a QR code: scan it with the phone's camera and add
+   the page to the Home Screen.
+3. The page lists your sessions (the ones that need you first), shows a
+   session's screen, and has the keys you need for a prompt (1, 2, 3,
+   Return, Esc, arrows, y/n, Ctrl-C) plus a reply box.
+
+With Phone Notifications on as well, tapping a notification opens the page.
+
+How it works, and why it is safe:
+
+- **No open port.** The Mac only makes outgoing HTTPS requests to an
+  [ntfy](https://ntfy.sh) server: it listens on one random topic and sends on
+  another. Nothing on your network changes.
+- **End-to-end encrypted.** The QR code carries a 256-bit key that never
+  leaves your Mac and phone (it is in the link's `#` part, which browsers
+  never send to a server). Every message is compressed and sealed with
+  AES-256-GCM; each direction has its own key and topic. The ntfy server sees
+  random topic names and scrambled data, never your screens or replies.
+- **Fresh, once.** A command is accepted only within two minutes of when it
+  was sent, and only once, so a captured message cannot be replayed.
+- **Same powers as `relay`.** The phone can list sessions, read a screen,
+  press a key and type text: exactly `relay list/read/key/send`, through the
+  same code. Escape sequences and control characters in replies are removed.
+- **You can see and revoke it.** Settings lists every action the phone took;
+  **Unpair All Phones** makes a new key and cuts off every phone. Both
+  screens show the same short code, so you can check you paired the right one.
+
+The page is static (`docs/remote/`, served by GitHub Pages) and works with any
+ntfy server. ntfy.sh limits free use; for heavy use run your own ntfy server
+and enter its address in Settings.
+
 ## Agents know Relay from their first message
 
 Start `claude`, `codex` or `grok` in a Relay session and Relay hands it a short

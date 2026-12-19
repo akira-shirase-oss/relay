@@ -288,6 +288,8 @@ public enum TerminalKey {
         "ctrl-c": "\u{03}", "ctrl-d": "\u{04}", "ctrl-z": "\u{1A}", "ctrl-l": "\u{0C}",
         "up": "\u{1B}[A", "down": "\u{1B}[B", "right": "\u{1B}[C", "left": "\u{1B}[D",
         "backspace": "\u{7F}", "space": " ", "y": "y", "n": "n",
+        // Menu choices ("1. Yes  2. Yes, don't ask again  3. No").
+        "1": "1", "2": "2", "3": "3", "4": "4", "5": "5", "6": "6", "7": "7", "8": "8", "9": "9",
     ]
     public static var names: [String] { bytes.keys.sorted() }
 }

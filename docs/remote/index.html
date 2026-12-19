@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src https: http://localhost:* http://127.0.0.1:*; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#16171a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Relay">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="style.css">
+<title>Relay Remote</title>
+</head>
+<body>
+<header>
+  <button id="back" class="icon" hidden aria-label="All sessions">‹</button>
+  <div class="heading">
+    <h1 id="title">Relay</h1>
+    <p id="subtitle"></p>
+  </div>
+  <span id="dot" class="dot" title="Connection"></span>
+</header>
+
+<main>
+  <section id="unpaired" hidden>
+    <h2>Pair this phone</h2>
+    <p>On your Mac, open Relay ▸ Settings ▸ Remote Control, turn it on, choose <b>Pair a Phone…</b> and scan the code with this phone's camera.</p>
+    <p class="muted">The key stays on this phone. Messages are encrypted end to end; the server that carries them can't read them.</p>
+  </section>
+
+  <section id="list" hidden></section>
+
+  <section id="detail" hidden>
+    <pre id="screen" aria-label="Session screen"></pre>
+    <div class="keys" id="keys"></div>
+    <form id="reply" autocomplete="off">
+      <textarea id="text" rows="2" placeholder="Reply…" enterkeyhint="send"></textarea>
+      <button type="submit" id="send">Send</button>
+    </form>
+  </section>
+
+  <p id="notice" class="notice" hidden role="status"></p>
+</main>
+
+<footer>
+  <span id="fingerprint"></span>
+  <button id="unpair" class="link" hidden>Unpair this phone</button>
+</footer>
+<script type="module" src="app.js"></script>
+</body>
+</html>

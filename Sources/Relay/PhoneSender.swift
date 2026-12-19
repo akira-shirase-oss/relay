@@ -72,7 +72,9 @@ final class PhoneSender {
 
     private func send(url: URL, title: String, session: String, urgent: Bool,
                       completion: (@MainActor (String) -> Void)? = nil) {
-        let request = PhoneNotifications.request(topic: url, title: title, session: session, urgent: urgent)
+        // Tapping it opens Remote Control (the page keeps the key; the link has none).
+        let click = RemoteLink.shared.enabled && RemoteLink.shared.pairing != nil ? RemotePairing.pageURL : nil
+        let request = PhoneNotifications.request(topic: url, title: title, session: session, urgent: urgent, click: click)
         Task {
             let result: String
             do {

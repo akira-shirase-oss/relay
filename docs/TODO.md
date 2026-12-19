@@ -73,6 +73,14 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       (`relay new -- 'make test; exit'`): wait exits with the job's own
       status, read shows its last screen (last 20 closed sessions kept)
 
+- [x] 0.8.0 Remote Control: the paired phone lists sessions, reads screens,
+      presses keys and replies, from anywhere. Outgoing HTTPS to ntfy only,
+      end-to-end AES-256-GCM (key in the QR code's fragment), fresh-once
+      commands, unpair by new key, action log in Settings. Page in
+      docs/remote (GitHub Pages). Next: Claude's PreToolUse requests as
+      Allow/Deny cards (hooks), Web Push so iPhone shows a banner without
+      the ntfy app.
+
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
   your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are

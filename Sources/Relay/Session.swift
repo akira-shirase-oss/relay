@@ -197,6 +197,8 @@ final class SessionStore {
     @ObservationIgnored var onEmpty: (() -> Void)?
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
     @ObservationIgnored var onReviewItem: ((ReviewItem) -> Void)?
+    /// A session started waiting or finished (Remote Control tells the phone).
+    @ObservationIgnored var onAttention: ((Session) -> Void)?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     @ObservationIgnored private var nextNumber = 0
@@ -486,6 +488,7 @@ final class SessionStore {
         let session = sessions.first { $0.panes.contains { $0.id == pane.id } }
         for case .notify(let title, let body) in effects {
             Notifier.shared.post(title: title, body: body, sessionID: session?.id)
+            if let session { onAttention?(session) }
         }
         updateBadge()
     }
