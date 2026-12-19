@@ -130,13 +130,18 @@ struct ReviewView: View {
     private func actions(_ item: ReviewItem) -> some View {
         HStack(spacing: 8) {
             if item.worktree != nil {
-                Button("Merge") { run { try await store.mergeReview(item) } }.keyboardShortcut(.defaultAction)
+                Button("Merge") {
+                    afterSecretCheck(item, action: "Merge") { run { try await store.mergeReview(item) } }
+                }
+                .keyboardShortcut(.defaultAction)
             } else {
                 Button("Commit…") {
-                    let suggested = item.summary.map { String($0.split(whereSeparator: \.isNewline).first ?? "").prefix(72) }.map(String.init)
-                    guard let text = prompt("Commit these \(item.files.count) file(s)", detail: "Commit message:",
-                                            initial: suggested ?? "Changes by \(item.sessionTitle)") else { return }
-                    run { try await store.commitReview(item, message: text) }
+                    afterSecretCheck(item, action: "Commit") {
+                        let suggested = item.summary.map { String($0.split(whereSeparator: \.isNewline).first ?? "").prefix(72) }.map(String.init)
+                        guard let text = prompt("Commit these \(item.files.count) file(s)", detail: "Commit message:",
+                                                initial: suggested ?? "Changes by \(item.sessionTitle)") else { return }
+                        run { try await store.commitReview(item, message: text) }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
             }
@@ -183,6 +188,32 @@ struct ReviewView: View {
                 .font(.system(size: 12)).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// Checks what the action would add for secrets (PRD 7). With findings,
+    /// `proceed` runs only after the user confirms; Return cancels.
+    private func afterSecretCheck(_ item: ReviewItem, action: String, _ proceed: @escaping () -> Void) {
+        busy = true
+        message = "Checking the changes for secrets…"
+        Task {
+            let result = await Result { try await store.scanReview(item) }
+            busy = false
+            message = nil
+            switch result {
+            case .failure(let error):
+                guard SecretsAlert.couldNotCheck(error, action: action) else { return }
+            case .success(let report) where SecretsAlert.needed(report):
+                let detail = "These look like keys or passwords in the lines this \(action.lowercased()) would add. "
+                    + "Values are shown masked. Remove them, or move them to a file git ignores, before you \(action.lowercased())."
+                guard SecretsAlert.ask(report, in: "these changes", detail: detail, buttons: ["\(action) Anyway"]) == 0 else {
+                    message = "Not \(action == "Merge" ? "merged" : "committed"): possible secrets in the changes."
+                    return
+                }
+            case .success:
+                break
+            }
+            proceed()
+        }
     }
 
     private func run(_ body: @escaping () async throws -> String) {

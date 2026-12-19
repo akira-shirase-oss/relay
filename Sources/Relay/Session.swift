@@ -1145,6 +1145,16 @@ extension SessionStore {
         saveReview()
     }
 
+    /// Possible secrets in what Commit (git add -A) or Merge (the branch's
+    /// commits) would bring in (PRD 7).
+    func scanReview(_ item: ReviewItem) async throws -> SecretReport {
+        if let worktree = item.worktree {
+            let info = try await Git().worktreeInfo(worktree)
+            return try await SecretScanner.scanBranch(info.branch, into: info.targetBranch, in: info.mainRoot)
+        }
+        return try await SecretScanner.scanWorkingTree(item.directory)
+    }
+
     /// Commits the item's directory with `message` (git add -A, then commit).
     func commitReview(_ item: ReviewItem, message: String) async throws -> String {
         let git = Git()

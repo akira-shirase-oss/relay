@@ -38,7 +38,10 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       Test; verified against a local listener (no command text leaked)
 
 ## 0.7.0: safety and automation
-- [ ] 7. Secret scanning
+- [~] 7. Secret scanning: `SecretScanner` (core, tests per pattern and per
+      false positive, mutation-checked); Review inbox Commit and Merge scan
+      what they would add and ask first; Export Transcript asks and can mask.
+      Next: board posts go through `SecretScanner.mask`
 - [ ] 8. Scheduled agents
 
 ## Fixes from use (reported by the maintainer)

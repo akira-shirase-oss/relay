@@ -42,6 +42,12 @@ sidebar.
 - **Review inbox (⌥⌘R).** Every finished agent turn that changed files lands
   in one list with the agent's own summary, the files and their diffs, and
   Merge / Commit / Send back / Set aside (git stash, recoverable).
+- **Secret scanning.** Before Commit or Merge in the inbox, and before
+  Export Transcript, Relay checks what is about to leave for keys and tokens
+  (AWS, GitHub, OpenAI, Anthropic, Stripe, Slack, private keys, bearer
+  tokens, random values assigned to names like `DB_PASSWORD`). It lists the
+  file, line and a masked value (`ghp_…`) and asks first; Export can mask
+  them. Placeholders, `$ENV` references and lockfile hashes are left alone.
 - **Collision guard.** When two sessions edit the same file within 30
   minutes, both agents and you are warned. `relay claim src/api --for 2h`
   reserves a path: other agents' edits there are handed to you.
