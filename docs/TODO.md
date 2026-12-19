@@ -60,6 +60,15 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       codex: -c developer_instructions, grok: --rules). Settings ▸ Agents.
       OpenCode v2 runs in a background service: not yet.
 
+- [x] 0.7.1 (tested from inside Relay by Claude Code): Metal panes keep two
+      drawables, not three (32.5 MB less per visible pane on a full Retina
+      window); sessions with an all-digit id were unreachable by team
+      commands; sessions found by title or agent name everywhere; agents get
+      the board once per conversation, then only what is new each prompt;
+      board/messages/memory/titles cannot carry terminal escapes into another
+      session (OSC 52 clipboard writes, retitles, screen wipes); peers on one
+      line; sidebar waiting count per section; no build warnings
+
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
   your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are
