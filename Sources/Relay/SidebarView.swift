@@ -54,11 +54,16 @@ struct SidebarView: View {
             Section {
                 ForEach(store.sessions.filter { $0.folderID == nil && !store.isHidden($0) }) { row($0) }
             } header: {
+                // Only this section's own: folders show theirs on their headers.
+                let unfiledWaiting = store.sessions.filter { session in
+                    guard session.folderID == nil, case .agentWaiting = session.activity else { return false }
+                    return true
+                }.count
                 HStack {
                     Text(store.folders.isEmpty ? "Sessions" : "Other sessions")
                     Spacer()
-                    if waitingCount > 0 {
-                        Text("\(waitingCount) waiting").foregroundStyle(Self.waitingColor)
+                    if unfiledWaiting > 0 {
+                        Text("\(unfiledWaiting) waiting").foregroundStyle(Self.waitingColor)
                     }
                 }
             }
@@ -80,10 +85,6 @@ struct SidebarView: View {
     }
 
     private static let waitingColor = Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint
-
-    private var waitingCount: Int {
-        store.sessions.filter { if case .agentWaiting = $0.activity { true } else { false } }.count
-    }
 
     private func expanded(_ folder: Folder) -> Binding<Bool> {
         Binding(get: { store.folders.first { $0.id == folder.id }?.isExpanded ?? true },

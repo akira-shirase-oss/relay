@@ -64,7 +64,7 @@ struct OverviewView: View {
         return HStack(spacing: 18) {
             Text("Overview").font(.system(size: 20, weight: .semibold))
             Spacer()
-            stat(count("waiting"), "need you", Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint)
+            stat(count("waiting"), count("waiting") == 1 ? "needs you" : "need you", Activity.agentWaiting(AgentCatalog.known[0], reason: "").tint)
             stat(count("working"), "working", Activity.agentWorking(AgentCatalog.known[0]).tint)
             stat(count("running"), "running", Activity.running(command: "").tint)
             stat(count("idle") + count("exited"), "idle", .secondary)
