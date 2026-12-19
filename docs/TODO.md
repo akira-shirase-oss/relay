@@ -69,6 +69,10 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       session (OSC 52 clipboard writes, retitles, screen wipes); peers on one
       line; sidebar waiting count per section; no build warnings
 
+- [x] 0.7.2: relay wait and read still work after a session's shell exits
+      (`relay new -- 'make test; exit'`): wait exits with the job's own
+      status, read shows its last screen (last 20 closed sessions kept)
+
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸
   your Apple ID ▸ Manage Certificates ▸ + Apple Development) so releases are

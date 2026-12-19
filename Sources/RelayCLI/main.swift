@@ -378,7 +378,13 @@ case .wait(let key, let timeout, let json, let startTimeout):
     while true {
         let response = call(ControlRequest(command: .list))
         guard let info = response.sessions?.first(where: { $0.id == session }) else {
-            fail("relay wait: no session \(session) (it may have been closed)")
+            // Its shell exited and Relay closed it: report how it ended.
+            if let closed = try? ControlSocket.send(ControlRequest(command: .read, session: session, lines: 1), to: socketPath),
+               closed.ok, let info = closed.session {
+                if json { printJSON(info) } else { print("exited\tclosed when its shell exited (status \(info.lastExitCode.map(String.init) ?? "unknown"))") }
+                exit(info.lastExitCode ?? 0)
+            }
+            fail("relay wait: session \(session) was closed")
         }
         let finishedJustNow = info.lastFinishedAt.map { $0 > started.addingTimeInterval(-3) } ?? false
         if info.isBusy {

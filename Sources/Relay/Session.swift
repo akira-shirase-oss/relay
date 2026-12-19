@@ -203,6 +203,9 @@ final class SessionStore {
     /// Collision guard (PRD 2).
     @ObservationIgnored var ledger = EditLedger()
     var claims = Claims()
+    /// The last sessions that closed (newest last), so `relay wait` and
+    /// `relay read` can still say how one ended after its shell exited.
+    private(set) var closedSessions: [(info: SessionInfo, screen: String)] = []
     /// The Review inbox (PRD 1).
     var review: ReviewQueue = SessionStore.loadReview()
     @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
@@ -378,6 +381,7 @@ final class SessionStore {
     }
 
     func close(_ session: Session) {
+        rememberClosed(session)
         for pane in session.panes { pane.terminate() }
         guard let i = sessions.firstIndex(where: { $0.id == session.id }) else { return }
         sessions.remove(at: i)
@@ -389,6 +393,31 @@ final class SessionStore {
         }
         if sessions.isEmpty { onEmpty?() }
         updateBadge()
+    }
+
+    private func rememberClosed(_ session: Session) {
+        var record = info(session)
+        record.state = "exited"
+        if let pane = session.focusedPane, case .exited(let code) = pane.activity, let code {
+            record.lastExitCode = code
+        }
+        record.lastFinishedAt = Date()
+        let screen = session.focusedPane?.screenText(lines: 200) ?? ""
+        closedSessions.append((record, screen))
+        if closedSessions.count > 20 { closedSessions.removeFirst(closedSessions.count - 20) }
+    }
+
+    /// A session that closed recently, by the same names `session(matching:)` takes.
+    func closedSession(matching key: String?) -> (info: SessionInfo, screen: String)? {
+        guard let key, !key.isEmpty, session(matching: key) == nil else { return nil }
+        let candidates = closedSessions.map {
+            SessionMatcher.Candidate(number: $0.info.number, shortID: $0.info.id, title: $0.info.title,
+                                     agentNames: [$0.info.agent].compactMap { $0 })
+        }
+        // Newest first wins when a closed title was reused.
+        if case .found(let i) = SessionMatcher.match(key, in: candidates) { return closedSessions[i] }
+        if case .ambiguous(let hits) = SessionMatcher.match(key, in: candidates), let i = hits.last { return closedSessions[i] }
+        return nil
     }
 
     func rename(_ session: Session, to title: String) {
@@ -703,6 +732,11 @@ extension SessionStore {
 
         case .read:
             guard let session = session(matching: request.session), let pane = session.focusedPane else {
+                // Closed (its shell exited): its last screen and how it ended.
+                if let closed = closedSession(matching: request.session) {
+                    let lines = closed.screen.split(separator: "\n", omittingEmptySubsequences: false)
+                    return ControlResponse(session: closed.info, text: lines.suffix(request.lines ?? 40).joined(separator: "\n"))
+                }
                 return noSession(request.session)
             }
             return ControlResponse(session: info(session), text: pane.screenText(lines: request.lines ?? 40))
