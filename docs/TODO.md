@@ -38,7 +38,12 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       Test; verified against a local listener (no command text leaked)
 
 ## 0.7.0: safety and automation
-- [ ] 7. Secret scanning
+- [x] 7. Secret scanning (0.8.0, built by a second Claude Code session in
+      its own worktree, coordinated over relay msg): `SecretScanner` (core,
+      tests per pattern and per false positive); Review inbox Commit and
+      Merge scan what they would add and ask first; Export Transcript asks
+      and can mask; board posts and messages are masked before they are
+      stored or handed to agents
 - [ ] 8. Scheduled agents
 
 ## Fixes from use (reported by the maintainer)
@@ -81,7 +86,7 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       Allow/Deny cards (hooks), Web Push so iPhone shows a banner without
       the ntfy app.
 
-- [x] Agent inbox (tested from inside Relay by Claude Code, two agents
+- [x] 0.8.0 Agent inbox (tested from inside Relay by Claude Code, two agents
       talking over it): agents message the user (`relay msg you`;
       notification, sidebar bubble, Team tab highlight, `relay inbox` outside
       Relay); `relay inbox --wait [--from WHO] [--timeout S]`; `--deliver`

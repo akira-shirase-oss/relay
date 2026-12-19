@@ -25,8 +25,10 @@ public struct Git: Sendable {
     }
 
     /// Runs git and returns stdout. Throws with stderr when git fails.
+    /// With `maxOutputBytes`, keeps only that much of stdout (the rest is
+    /// read and dropped, so git never blocks on a full pipe).
     public func run(_ arguments: [String], in directory: String,
-                    allowedExitCodes: Set<Int32> = [0]) async throws -> String {
+                    allowedExitCodes: Set<Int32> = [0], maxOutputBytes: Int = .max) async throws -> String {
         let executable = self.executable
         return try await withCheckedThrowingContinuation { continuation in
             let process = Process()
@@ -45,7 +47,7 @@ public struct Git: Sendable {
             let group = DispatchGroup()
             nonisolated(unsafe) var outData = Data(), errData = Data()
             group.enter()
-            DispatchQueue.global().async { outData = out.fileHandleForReading.readDataToEndOfFile(); group.leave() }
+            DispatchQueue.global().async { outData = Self.read(out.fileHandleForReading, limit: maxOutputBytes); group.leave() }
             group.enter()
             DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); group.leave() }
             process.terminationHandler = { process in
@@ -67,6 +69,16 @@ public struct Git: Sendable {
                 try? err.fileHandleForWriting.close()
                 continuation.resume(throwing: GitError(message: "Could not run git: \(error.localizedDescription)"))
             }
+        }
+    }
+
+    static func read(_ handle: FileHandle, limit: Int) -> Data {
+        guard limit < .max else { return handle.readDataToEndOfFile() }
+        var data = Data()
+        while true {
+            let chunk = handle.availableData // empty at end of file
+            if chunk.isEmpty { return data }
+            if data.count < limit { data.append(chunk.prefix(limit - data.count)) }
         }
     }
 

@@ -231,17 +231,38 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
         }
     }
 
-    /// Saves the focused pane's whole scrollback as Markdown.
+    /// Saves the focused pane's whole scrollback as Markdown, after a check
+    /// for secrets (PRD 7) that offers to mask them.
     func exportTranscript() {
         guard let session = store.selected, let pane = session.focusedPane, let window else { return }
+        let title = session.title, directory = pane.directory
+        let transcript = pane.transcript()
+        Task {
+            var text = transcript
+            let report = await Task.detached { SecretScanner.scan(transcript) }.value
+            if SecretsAlert.needed(report) {
+                let detail = "These look like keys or passwords on the screen or in the scrollback. Values are shown masked. "
+                    + "Mask and Export keeps only the first four characters of each."
+                switch SecretsAlert.ask(report, in: "this transcript", detail: detail,
+                                        buttons: ["Mask and Export…", "Export Unchanged…"], defaultButton: 0) {
+                case 0: text = await Task.detached { SecretScanner.mask(transcript) }.value
+                case 1: break
+                default: return
+                }
+            }
+            self.saveTranscript(text, title: title, directory: directory, in: window)
+        }
+    }
+
+    private func saveTranscript(_ transcript: String, title: String, directory: String?, in window: NSWindow) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = Git.slug(session.title).isEmpty ? "transcript.md" : Git.slug(session.title) + ".md"
+        panel.nameFieldStringValue = Git.slug(title).isEmpty ? "transcript.md" : Git.slug(title) + ".md"
         panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
-            let header = "# \(session.title)\n\n" + (pane.directory.map { "Directory: `\($0)`  \n" } ?? "")
+            let header = "# \(title)\n\n" + (directory.map { "Directory: `\($0)`  \n" } ?? "")
                 + "Exported: \(Date().formatted())\n\n"
-            let body = "```text\n" + pane.transcript().replacingOccurrences(of: "```", with: "ʼʼʼ") + "\n```\n"
+            let body = "```text\n" + transcript.replacingOccurrences(of: "```", with: "ʼʼʼ") + "\n```\n"
             do { try (header + body).write(to: url, atomically: true, encoding: .utf8) } catch { self.showError("\(error)") }
         }
     }

@@ -1397,6 +1397,15 @@ import Testing
         #expect(Board.deliveryText([evil]) { _ in nil } == "[Relay message from x] ab c")
     }
 
+    @Test func theBoardMasksSecrets() {
+        var board = Board()
+        // Built at run time so this file holds nothing that looks like a key.
+        let key = "gh" + "p_" + "Zq7Lm2Rv9Kp4Tw8Hn3Jc6Fd1Gb5Ys0Ux" + "Qe7A"
+        board.post(BoardEntry(kind: .message, from: "Codex #2", fromSession: "c", to: ["b"], text: "use token \(key) for the API"))
+        #expect(board.entries[0].text == "use token ghp_… for the API")
+        #expect(!board.timeline(last: 1).contains(key))
+    }
+
     @Test func theBoardStoresCleanText() {
         var board = Board()
         board.post(BoardEntry(kind: .note, from: "x\u{1B}]0;t\u{07}", fromSession: "a", text: "n\u{1B}[2Jote"))

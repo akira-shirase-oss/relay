@@ -54,10 +54,12 @@ public struct Board: Codable, Equatable, Sendable {
 
     public init(entries: [BoardEntry] = []) { self.entries = entries }
 
-    /// Adds an entry (text capped) and drops the oldest past the limit.
+    /// Adds an entry (text capped, secrets masked: boards are stored on disk
+    /// and handed to every agent in the folder) and drops the oldest past
+    /// the limit.
     public mutating func post(_ entry: BoardEntry) {
         var e = entry
-        e.text = String(UntrustedText.clean(e.text).prefix(Self.maximumText))
+        e.text = SecretScanner.mask(String(UntrustedText.clean(e.text).prefix(Self.maximumText)))
         e.from = UntrustedText.clean(e.from, multiline: false)
         entries.append(e)
         if entries.count > Self.maximumEntries { entries.removeFirst(entries.count - Self.maximumEntries) }
