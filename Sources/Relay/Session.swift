@@ -211,6 +211,14 @@ final class SessionStore {
     /// The Review inbox (PRD 1).
     var review: ReviewQueue = SessionStore.loadReview()
     @ObservationIgnored var reviewTasks: [Session.ID: Task<Void, Never>] = [:]
+    typealias TurnBaseline = (startedAt: Date, snapshot: Task<(root: String, prints: [String: String])?, Never>)
+    /// The working tree as each session's current turn began (TurnAttribution).
+    @ObservationIgnored var turnBaselines: [Session.ID: TurnBaseline] = [:]
+    /// The baseline of a finished turn whose review is still pending: a turn
+    /// ending within the debounce replaces that review and covers both.
+    @ObservationIgnored var reviewBaselines: [Session.ID: TurnBaseline] = [:]
+    /// When each session's last turn ended (to see turns that overlapped).
+    @ObservationIgnored var lastTurnEnded: [Session.ID: Date] = [:]
     @ObservationIgnored var checkTasks: [String: Task<Void, Never>] = [:]
     /// Project memory, by project root (PRD 4).
     var memories: [String: ProjectMemory] = [:]
@@ -400,6 +408,9 @@ final class SessionStore {
         sessions.remove(at: i)
         claims.release(nil, session: session.shortID)
         ledger.forget(session: session.shortID)
+        turnBaselines[session.id] = nil
+        reviewBaselines[session.id] = nil
+        lastTurnEnded[session.id] = nil
         reorder() // the sessions it opened move up a level
         if selectedID == session.id {
             select(sessions.isEmpty ? nil : sessions[min(i, sessions.count - 1)].id)
@@ -481,6 +492,7 @@ final class SessionStore {
             self.post(effects, from: pane)
         }
         pane.onTurnEnded = { [weak self] pane in self?.turnEnded(in: pane) }
+        pane.onTurnStarted = { [weak self] pane in self?.turnStarted(in: pane) }
         pane.onCommandFinished = { [weak self] pane in
             if let directory = pane.directory { Recents.add(directory) }
             self?.onCommandFinished?(pane)
@@ -884,23 +896,25 @@ extension SessionStore {
             let input = request.message.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
             let directory = request.workingDirectory ?? pane.directory ?? NSHomeDirectory()
             var decision = PermissionPolicy.decide(tool: tool, input: input, projectDirectory: directory, mode: permissionMode)
-            // Another session's claim: the user decides, in every automatic mode.
-            if permissionMode != .ask, decision.verdict == .allow, ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(tool),
-               let raw = (input["file_path"] ?? input["notebook_path"]) as? String {
-                let path = raw.hasPrefix("/") ? raw : (directory as NSString).appendingPathComponent(raw)
-                if let claim = claims.owner(of: path, excluding: session.shortID, now: Date()) {
-                    let holder = sessions.first { $0.shortID == claim.session }.map(displayName) ?? claim.session
-                    decision = PermissionDecision(verdict: .ask, reason: "Claimed by \(holder) until \(claim.until.formatted(date: .omitted, time: .shortened))",
-                                                  tool: tool, summary: decision.summary)
-                }
+            // Another session's claim: the user decides, in every mode, and
+            // Relay says so explicitly. Staying silent let Claude's own auto or
+            // accept-edits mode write a claimed file without asking anyone.
+            var claimed = false
+            if decision.verdict != .deny,
+               let path = PermissionPolicy.editedPath(tool: tool, input: input, directory: directory),
+               let claim = claims.owner(of: path, excluding: session.shortID, now: Date()) {
+                let holder = sessions.first { $0.shortID == claim.session }.map(displayName) ?? claim.session
+                decision = PermissionDecision(verdict: .ask, reason: "Claimed by \(holder) until \(claim.until.formatted(date: .omitted, time: .shortened))",
+                                              tool: tool, summary: decision.summary)
+                claimed = true
             }
             pane.recordDecision(decision)
             if decision.verdict == .deny {
                 Notifier.shared.post(title: "Relay blocked \(session.title)", body: "\(decision.reason): \(decision.summary)",
                                      sessionID: session.id)
             }
-            // Ask: print nothing, so the agent asks the user as usual.
-            return ControlResponse(text: decision.verdict == .ask ? nil : PermissionPolicy.claudeHookOutput(decision))
+            // Ask: print nothing, so the agent asks the user as usual; a claim insists.
+            return ControlResponse(text: PermissionPolicy.hookAnswer(decision, insist: claimed))
 
         case .folders:
             return ControlResponse(folders: folders)
@@ -1245,6 +1259,19 @@ extension SessionStore {
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
+    /// An agent started working: note the working tree, so the turn is
+    /// credited only with what changes from here.
+    func turnStarted(in pane: Pane) {
+        guard let session = sessions.first(where: { $0.panes.contains { $0.id == pane.id } }),
+              let directory = pane.directory else { return }
+        turnBaselines[session.id] = (Date(), Task.detached {
+            let git = Git()
+            guard let root = await git.repositoryRoot(for: directory),
+                  let files = try? await git.changes(in: root).filter({ !$0.isRelayOwn }) else { return nil }
+            return (root, TurnAttribution.fingerprints(root: root, files: files))
+        })
+    }
+
     /// An agent ended a turn: record what it changed (debounced 1.5 s, git
     /// off the main thread).
     func turnEnded(in pane: Pane) {
@@ -1254,22 +1281,58 @@ extension SessionStore {
         reviewTasks[session.id]?.cancel()
         let sessionID = session.shortID, title = session.title, worktree = session.worktree
         let agent = pane.blocks.last?.agent?.name, summary = pane.lastReply
+        // A turn that ended within the last one's debounce (a permission
+        // prompt, the silence guess) cancels that review: start from the
+        // earlier turn's snapshot so its changes are not lost.
+        let id = session.id
+        let current = turnBaselines.removeValue(forKey: id)
+        let baseline = reviewBaselines[id] ?? current
+        reviewBaselines[id] = baseline
+        lastTurnEnded[id] = Date()
         reviewTasks[session.id] = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(1500))
             guard !Task.isCancelled else { return }
             let git = Git()
             guard let root = await git.repositoryRoot(for: directory),
-                  let files = try? await git.changes(in: root) else { return }
+                  let current = try? await git.changes(in: root).filter({ !$0.isRelayOwn }) else { return }
             let branch = await git.branch(in: root)
+            let after = await Task.detached { TurnAttribution.fingerprints(root: root, files: current) }.value
+            let before = await baseline?.snapshot.value
             guard let self, !Task.isCancelled else { return }
-            // Agents without edit hooks (Codex…): their turn's files feed the guard.
-            if let session = self.sessions.first(where: { $0.shortID == sessionID }) {
-                for file in files { self.recordEdit(path: (root as NSString).appendingPathComponent(file.path), by: session) }
+            self.reviewBaselines[id] = nil
+            // This turn's files: changed since it began, less what other
+            // sessions reported editing meanwhile (Claude's edit hook, or
+            // their own turns). They feed the collision guard; agents
+            // without edit hooks (Codex…) are known only this way.
+            let since = baseline?.startedAt ?? .distantPast
+            let recent = self.ledger.recent(now: Date()).filter { $0.at >= since }
+            let others = TurnAttribution.relative(recent.filter { $0.session != sessionID }.map(\.path), to: root)
+            let reported = TurnAttribution.relative(recent.filter { $0.session == sessionID }.map(\.path), to: root)
+            // Another agent's turn in this repository overlapped this one.
+            let base = PermissionPolicy.canonical(root)
+            let shared = self.sessions.contains { other in
+                guard other.shortID != sessionID,
+                      let dir = other.focusedPane?.directory.map(PermissionPolicy.canonical),
+                      dir == base || dir.hasPrefix(base + "/") else { return false }
+                return self.turnBaselines[other.id] != nil || (self.lastTurnEnded[other.id].map { $0 > since } ?? false)
             }
+            let mine = TurnAttribution.changed(before: before?.root == root ? before?.prints : nil, after: after,
+                                               editedByOthers: others, reportedByMe: reported, shared: shared)
+            if let session = self.sessions.first(where: { $0.shortID == sessionID }) {
+                for path in mine.sorted() { self.recordEdit(path: (root as NSString).appendingPathComponent(path), by: session) }
+            }
+            let earlier = Set(self.review.items.first { $0.isOpen && $0.sessionID == sessionID && $0.directory == root }?
+                .files.map(\.path) ?? [])
+            let files = TurnAttribution.reviewFiles(current: current, thisTurn: mine, earlier: earlier)
+            // A turn that changed nothing (a reply, a question) leaves the item
+            // and its checks as they were: running them again typed the same
+            // failure back after every reply ("checks run after each turn that
+            // changed files").
+            if mine.isEmpty, Set(files.map(\.path)) == earlier { return }
             if let item = self.review.record(sessionID: sessionID, sessionTitle: title, agent: agent, directory: root,
                                              worktree: worktree, branch: branch, files: files, summary: summary, at: Date()) {
                 self.onReviewItem?(item)
-                self.runChecks(root: root, item: item, sessionID: sessionID)
+                if !mine.isEmpty { self.runChecks(root: root, item: item, sessionID: sessionID) }
             }
             self.saveReview()
         }
@@ -1379,9 +1442,12 @@ extension SessionStore {
             if !result.passed, let session {
                 Notifier.shared.post(title: "Checks failed: \(session.title)", body: "\(result.name) \(result.timedOut ? "timed out" : "failed")",
                                      sessionID: session.id)
-                // Send it back only while the agent waits for input.
-                if config.sendFailuresBack == true, case .agentWaiting = session.activity {
-                    session.focusedPane?.send(command: result.failureNote)
+                // Send it back only while the agent waits for input, and never into a
+                // question on screen (a permission menu, a trust prompt): Return would
+                // pick its default answer. The next turn's checks run again.
+                if config.sendFailuresBack == true, case .agentWaiting = session.activity, let pane = session.focusedPane,
+                   !PromptGuard.isAskingQuestion(screen: pane.screenText(lines: 40)) {
+                    pane.send(command: result.failureNote)
                 }
             }
             self.updateBadge()

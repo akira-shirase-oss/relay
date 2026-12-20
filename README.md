@@ -101,7 +101,7 @@ sidebar.
   tests, builds and package installs are allowed; dangerous actions are
   blocked (sudo, deleting / or home, force-push, `curl … | sh`, keys and
   keychains, and any attempt by an agent to change its own permissions);
-  everything else still asks you. Codex runs with `--full-auto`.
+  everything else still asks you. Codex runs with `--sandbox workspace-write --ask-for-approval on-request`.
 - **Full autonomy:** `--dangerously-skip-permissions` /
   `--dangerously-bypass-approvals-and-sandbox`, after an explicit one-time
   confirmation; the block list still applies to Claude.

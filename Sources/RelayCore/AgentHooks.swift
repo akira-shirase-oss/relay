@@ -77,6 +77,11 @@ public enum AgentHooks {
               let type = object["type"] as? String else { return nil }
         switch type {
         case "agent-turn-complete":
+            // Codex names each new thread in a hidden side turn whose reply is
+            // {"title": "…"}; its notify fires for that too. It is not the
+            // agent's turn: taken as one, Codex showed as waiting through its
+            // whole real turn (its own terminal status had already said working).
+            if isTitleTurn(object["last-assistant-message"]) { return nil }
             let last = (object["last-assistant-message"] as? String)?
                 .split(whereSeparator: \.isNewline).first.map { String($0.prefix(120)) }
             var report = Report(state: "done", reason: last ?? "Turn finished", agent: "codex")
@@ -85,6 +90,13 @@ public enum AgentHooks {
         default:
             return nil
         }
+    }
+
+    /// A reply that is exactly `{"title": "…"}`.
+    static func isTitleTurn(_ message: Any?) -> Bool {
+        guard let text = message as? String, text.hasPrefix("{"),
+              let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return false }
+        return object.count == 1 && object["title"] is String
     }
 
     /// Maps a report's state to the tracker's status.

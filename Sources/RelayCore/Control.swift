@@ -220,7 +220,7 @@ public enum ControlSocket {
             }
         }
         guard connected == 0 else {
-            throw ControlError.connect("Relay is not running (no socket at \(path)).")
+            throw ControlError.connect(connectFailure(errno: errno, path: path))
         }
 
         var data = try JSONEncoder().encode(request)
@@ -229,6 +229,21 @@ public enum ControlSocket {
         let reply = try readAll(fd, limit: maximumMessageBytes)
         guard !reply.isEmpty else { throw ControlError.protocolError("Relay closed the connection without replying.") }
         return try JSONDecoder().decode(ControlResponse.self, from: reply)
+    }
+
+    /// Why `connect` failed, worded so an agent knows what to do. A sandbox
+    /// (Codex's workspace-write) refuses the socket with EPERM; that once
+    /// read "Relay is not running", so the agent gave up instead of asking
+    /// to run the command outside its sandbox.
+    public static func connectFailure(errno code: Int32, path: String) -> String {
+        switch code {
+        case ENOENT: "Relay is not running (no socket at \(path))."
+        case ECONNREFUSED: "Relay is not running (nothing answers at \(path))."
+        case EPERM, EACCES:
+            "a sandbox blocks this command from reaching Relay (\(path): \(String(cString: strerror(code)))). "
+                + "Relay is running: run the relay command outside the sandbox (in Codex: with escalated permissions)."
+        default: "Cannot reach Relay at \(path): \(String(cString: strerror(code)))."
+        }
     }
 
     public static func socketAddress(_ path: String) throws -> sockaddr_un {

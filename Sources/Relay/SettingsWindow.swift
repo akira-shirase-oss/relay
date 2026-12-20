@@ -72,7 +72,7 @@ private struct SettingsView: View {
         case .ask:
             "Agents ask before editing files or running commands, as they normally do."
         case .relayDecides:
-            "Relay answers for you: reading, editing files inside the project, git (except push), tests, builds and package installs run without asking (build and test tools can run any code in your project). Dangerous actions are blocked: sudo, deleting / or your home folder, force-push, piping downloads into a shell, touching ~/.ssh, keychains or credentials. Anything else still asks you. Codex runs in its --full-auto mode."
+            "Relay answers for you: reading, editing files inside the project, git (except push), tests, builds and package installs run without asking (build and test tools can run any code in your project). Dangerous actions are blocked: sudo, deleting / or your home folder, force-push, piping downloads into a shell, touching ~/.ssh, keychains or credentials. Anything else still asks you. Codex runs sandboxed to the project and asks when it needs more (--sandbox workspace-write --ask-for-approval on-request)."
         case .fullAutonomy:
             "Agents run with --dangerously-skip-permissions (Claude) and --dangerously-bypass-approvals-and-sandbox (Codex): they can change or delete anything your user account can, and a malicious web page or file could steer them. Relay's block list still stops the clearly dangerous actions for Claude."
         }

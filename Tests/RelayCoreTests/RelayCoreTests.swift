@@ -275,7 +275,7 @@ import Testing
 
         let changes = try await git.changes(in: dir)
         #expect(changes.contains(FileChange(path: "tracked.txt", added: 2, removed: 1, kind: .modified)))
-        #expect(changes.contains(FileChange(path: "new file.txt", added: 0, removed: 0, kind: .untracked)))
+        #expect(changes.contains(FileChange(path: "new file.txt", added: 1, removed: 0, kind: .untracked)), "a new file counts its lines")
 
         let untrackedDiff = try await git.diff(file: changes.first { $0.kind == .untracked }!, in: dir)
         #expect(untrackedDiff.contains("+hi"))

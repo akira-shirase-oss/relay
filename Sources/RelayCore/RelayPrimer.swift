@@ -34,6 +34,7 @@ public enum RelayPrimer {
         - Shared files: `relay claim PATH --for 1h` before larger edits others might touch, `relay release` when done.
         - Lasting project knowledge: `relay memory` to read it; `relay remember "decision"` for things future agents must know.
         - `relay checks run` runs the project's checks; finished work goes to the user's Review inbox by itself.
+        - If `relay` says a sandbox blocks it, rerun that relay command outside your sandbox (escalated permissions).
         """]
         let others = peers.filter { $0.number != number }.prefix(12)
         if !others.isEmpty {

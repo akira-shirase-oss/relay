@@ -84,6 +84,9 @@ public struct ActivityTracker: Sendable {
         case directoryChanged(String)
         /// Periodic clock tick, used to notice an agent going quiet.
         case tick(Date)
+        /// A line was submitted to the program (Return typed or sent by Relay).
+        /// See `ActivityTracker.submitsLine`.
+        case inputSubmitted(at: Date)
     }
 
     public struct Configuration: Sendable {
@@ -110,9 +113,14 @@ public struct ActivityTracker: Sendable {
     /// Blocks kept per pane; older ones are dropped.
     public static let maximumBlocks = 200
 
-    /// Set once the running agent reports its own status: its signals are
-    /// exact, so the silence heuristic is switched off until it exits.
+    /// Set once the running agent reports its own status (until it exits).
     public private(set) var reportsStatus = false
+    /// Set once it also reports starting work (Claude Code's hooks): then its
+    /// signals are exact and the silence guess is off. An agent whose hook
+    /// reports only finished turns (Codex's notify) keeps the guess, and a
+    /// submitted line starts its next turn; without that it stayed
+    /// "waiting" after its first turn, so no later turn ever ended.
+    public private(set) var reportsWorking = false
     private var lastOutput: Date?
     private var agentStartedAt: Date?
     private var nextBlockID = 1
@@ -167,6 +175,7 @@ public struct ActivityTracker: Sendable {
             activity = .idle
             agentStartedAt = nil
             reportsStatus = false
+            reportsWorking = false
             return effects
 
         case .output(let at):
@@ -208,6 +217,7 @@ public struct ActivityTracker: Sendable {
             reportsStatus = true
             switch status {
             case .working:
+                reportsWorking = true
                 activity = .agentWorking(agent)
                 return []
             case .blocked(let reason):
@@ -229,8 +239,14 @@ public struct ActivityTracker: Sendable {
             directory = path
             return []
 
+        case .inputSubmitted(let at):
+            guard !reportsWorking, case .agentWaiting(let agent, _) = activity else { return [] }
+            activity = .agentWorking(agent)
+            lastOutput = at
+            return []
+
         case .tick(let now):
-            guard !reportsStatus, case .agentWorking(let agent) = activity, let last = lastOutput,
+            guard !reportsWorking, case .agentWorking(let agent) = activity, let last = lastOutput,
                   now.timeIntervalSince(last) >= configuration.agentQuietAfter else { return [] }
             activity = .agentWaiting(agent, reason: Self.quietReason)
             let ranLongEnough = agentStartedAt.map {
@@ -243,6 +259,30 @@ public struct ActivityTracker: Sendable {
 
     /// Shown when an agent stops printing: a guess, so it is worded as one.
     public static let quietReason = "May need you"
+
+    /// Whether bytes sent to a program submit a line: a Return outside a
+    /// bracketed paste (a pasted newline only inserts one), in the legacy
+    /// encoding or as an unmodified Enter press in the Kitty keyboard
+    /// protocol (`ESC [ 13 u`, `ESC [ 13 ; 1 u`, `ESC [ 13 ; 1 : 1 u`).
+    /// Shift+Enter (`ESC [ 13 ; 2 u`) inserts a newline in agents' prompts.
+    public static func submitsLine(_ data: some Collection<UInt8>) -> Bool {
+        let bytes = Array(data)
+        func has(_ text: String, at i: Int) -> Bool {
+            let seq = Array(text.utf8)
+            return i + seq.count <= bytes.count && Array(bytes[i..<i + seq.count]) == seq
+        }
+        var i = 0, inPaste = false
+        while i < bytes.count {
+            if has("\u{1B}[200~", at: i) { inPaste = true; i += 6; continue }
+            if has("\u{1B}[201~", at: i) { inPaste = false; i += 6; continue }
+            if !inPaste {
+                if bytes[i] == 0x0D { return true }
+                if ["\u{1B}[13u", "\u{1B}[13;1u", "\u{1B}[13;1:1u"].contains(where: { has($0, at: i) }) { return true }
+            }
+            i += 1
+        }
+        return false
+    }
 
     /// A hook named an agent for a command Relay did not recognise (an
     /// alias): treat the running command as that agent.

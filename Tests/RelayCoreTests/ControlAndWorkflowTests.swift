@@ -302,6 +302,75 @@ import Testing
         #expect(!tracker.reportsStatus, "reset when the agent exits")
     }
 
+    /// Codex's notify reports only finished turns. Its next turn starts with a
+    /// submitted line; it once stayed "waiting" for good, so Review, checks and
+    /// the collision guard never saw another Codex turn.
+    @Test func anAgentReportingOnlyFinishedTurnsStartsAgainOnInput() {
+        var tracker = ActivityTracker()
+        let codex = AgentCatalog.known.first { $0.command == "codex" }!
+        tracker.handle(.commandStarted("codex", at: at(0)))
+        tracker.handle(.output(at: at(1)))
+        tracker.handle(.reported(.done))
+        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"))
+        tracker.handle(.output(at: at(2)))
+        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"), "typing echo is not work")
+        tracker.handle(.inputSubmitted(at: at(3)))
+        #expect(tracker.activity == .agentWorking(codex))
+        tracker.handle(.output(at: at(4)))
+        tracker.handle(.tick(at(40)))
+        #expect(tracker.activity == .agentWaiting(codex, reason: ActivityTracker.quietReason),
+                "the silence guess still applies between its reports")
+        tracker.handle(.output(at: at(41)))
+        tracker.handle(.reported(.done))
+        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"))
+    }
+
+    @Test func anAgentReportingWorkIgnoresInputAndSilence() {
+        var tracker = ActivityTracker()
+        let claude = AgentCatalog.known[0]
+        tracker.handle(.commandStarted("claude", at: at(0)))
+        tracker.handle(.reported(.working))
+        tracker.handle(.reported(.done))
+        tracker.handle(.inputSubmitted(at: at(5)))
+        #expect(tracker.activity == .agentWaiting(claude, reason: "Turn finished"),
+                "Return on an empty prompt starts nothing; its hook says when work starts")
+    }
+
+    /// Codex's sandbox refuses the socket with EPERM; it once read "Relay is
+    /// not running" and the agent gave up instead of escalating.
+    @Test func aBlockedSocketSaysSoInsteadOfNotRunning() {
+        let path = "/tmp/relay.sock"
+        #expect(ControlSocket.connectFailure(errno: ENOENT, path: path) == "Relay is not running (no socket at /tmp/relay.sock).")
+        #expect(ControlSocket.connectFailure(errno: ECONNREFUSED, path: path).hasPrefix("Relay is not running"))
+        for code in [EPERM, EACCES] {
+            let text = ControlSocket.connectFailure(errno: code, path: path)
+            #expect(text.contains("sandbox") && text.contains("Relay is running") && text.contains("escalated"))
+        }
+    }
+
+    @Test func whatSubmitsALine() {
+        func s(_ text: String) -> Bool { ActivityTracker.submitsLine(Array(text.utf8)) }
+        #expect(s("\r"))
+        #expect(s("fix it\r"))
+        #expect(s("\u{1B}[13u") && s("\u{1B}[13;1u") && s("\u{1B}[13;1:1u"), "Kitty Enter")
+        #expect(!s("\u{1B}[13;2u"), "Shift+Enter inserts a newline")
+        #expect(!s("\u{1B}[13;1:3u"), "a key release")
+        #expect(!s("\u{1B}[200~line one\rline two\u{1B}[201~"), "a pasted newline")
+        #expect(s("\u{1B}[200~msg\u{1B}[201~\r"))
+        #expect(!s("abc") && !s("\u{1B}[133;A") && !s(""))
+    }
+
+    /// Codex fires its notify for the hidden turn that names a new thread.
+    @Test func codexTitleTurnsAreNotTurns() {
+        func event(_ last: String) -> Data {
+            try! JSONSerialization.data(withJSONObject: ["type": "agent-turn-complete", "last-assistant-message": last])
+        }
+        #expect(AgentHooks.codex(event(#"{"title":"Test word frequency"}"#)) == nil)
+        #expect(AgentHooks.codex(event("All 7 tests passed."))?.state == "done")
+        #expect(AgentHooks.codex(event(#"{"title":"x","body":"y"}"#))?.state == "done", "other JSON is a reply")
+        #expect(AgentHooks.codex(event("{not json"))?.reason == "{not json")
+    }
+
     @Test func hookNamesAnAliasedAgent() {
         var tracker = ActivityTracker()
         tracker.handle(.commandStarted("cc --resume", at: at(0)))
@@ -920,9 +989,21 @@ import Testing
         #expect(bash("git push origin main", .fullAutonomy) == .allow)
     }
 
+    /// A claimed file once got written without asking anyone: Relay stayed
+    /// silent and Claude's own auto mode went ahead.
+    @Test func aClaimedEditInsistsOnAsking() throws {
+        #expect(PermissionPolicy.editedPath(tool: "Write", input: ["file_path": "src/a.py"], directory: "/p") == "/p/src/a.py")
+        #expect(PermissionPolicy.editedPath(tool: "NotebookEdit", input: ["notebook_path": "/p/n.ipynb"], directory: "/p") == "/p/n.ipynb")
+        #expect(PermissionPolicy.editedPath(tool: "Bash", input: ["command": "ls"], directory: "/p") == nil)
+        let ask = PermissionDecision(verdict: .ask, reason: "Claimed by tester until 2:28 AM", tool: "Edit", summary: "a.py")
+        #expect(PermissionPolicy.hookAnswer(ask) == nil, "a plain ask leaves it to the agent's own mode")
+        let out = try #require(PermissionPolicy.hookAnswer(ask, insist: true))
+        #expect(out.contains(#""permissionDecision":"ask""#) && out.contains("Claimed by tester"))
+    }
+
     @Test func modeFlagsAndHookOutput() throws {
         #expect(PermissionMode.fullAutonomy.flags(for: "claude") == ["--dangerously-skip-permissions"])
-        #expect(PermissionMode.relayDecides.flags(for: "codex") == ["--full-auto"])
+        #expect(PermissionMode.relayDecides.flags(for: "codex") == ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"])
         #expect(PermissionMode.ask.flags(for: "codex").isEmpty)
         #expect(PermissionMode.relayDecides.flags(for: "claude").isEmpty, "Claude is decided per action by the hook")
         let out = PermissionPolicy.claudeHookOutput(PermissionDecision(verdict: .deny, reason: "Blocked by Relay: sudo", tool: "Bash", summary: "sudo x"))
@@ -959,6 +1040,14 @@ import Testing
 
 @Suite struct ReviewQueueTests {
     let files = [FileChange(path: "a.ts", added: 3, removed: 1, kind: .modified)]
+
+    @Test func relaysOwnFilesAreNotAgentWork() {
+        // `relay checks set` writes .relay/checks.json; it once showed up as two agents' edit.
+        #expect(FileChange(path: ".relay/checks.json", added: 0, removed: 0, kind: .untracked).isRelayOwn)
+        #expect(FileChange(path: ".relay/MEMORY.md", added: 4, removed: 0, kind: .added).isRelayOwn)
+        #expect(!FileChange(path: ".relayrc", added: 1, removed: 0, kind: .modified).isRelayOwn)
+        #expect(!FileChange(path: "src/.relay/x", added: 1, removed: 0, kind: .modified).isRelayOwn)
+    }
 
     @Test func oneOpenItemPerSessionAndDirectory() {
         var q = ReviewQueue()
@@ -1411,5 +1500,73 @@ import Testing
         board.post(BoardEntry(kind: .note, from: "x\u{1B}]0;t\u{07}", fromSession: "a", text: "n\u{1B}[2Jote"))
         #expect(board.entries[0].text == "note")
         #expect(board.entries[0].from == "x")
+    }
+}
+
+@Suite struct TurnAttributionTests {
+    @Test func aTurnIsCreditedOnlyWithWhatItChanged() {
+        let before = ["wordfreq.py": "120:1.0", "notes.md": "40:1.0"]
+        let after = ["wordfreq.py": "120:1.0", "notes.md": "52:9.0", "test_wordfreq.py": "900:9.0"]
+        #expect(TurnAttribution.changed(before: before, after: after) == ["notes.md", "test_wordfreq.py"],
+                "a file another agent left uncommitted before this turn is not this turn's")
+        #expect(TurnAttribution.changed(before: before, after: after, editedByOthers: ["notes.md"]) == ["test_wordfreq.py"],
+                "nor one another session reported editing meanwhile")
+        #expect(TurnAttribution.changed(before: nil, after: after).count == 3, "no snapshot: everything, as before")
+        #expect(TurnAttribution.changed(before: ["a.py": "1:1.0"], after: ["a.py": "gone"]) == ["a.py"], "a deletion")
+    }
+
+    @Test func inASharedTurnAnAgentThatReportsEditsKeepsOnlyThose() {
+        // Claude (edit hook) waited on Codex inside one long turn; Codex wrote
+        // the tests meanwhile and its turn may end after Claude's.
+        let after = ["wordfreq.py": "1:1", "test_wordfreq.py": "2:2", "__pycache__/w.pyc": "3:3"]
+        #expect(TurnAttribution.changed(before: [:], after: after, reportedByMe: ["wordfreq.py"], shared: true) == ["wordfreq.py"])
+        #expect(TurnAttribution.changed(before: [:], after: after, reportedByMe: ["wordfreq.py"], shared: false).count == 3,
+                "alone in the repository, its shell's files are its own too")
+        #expect(TurnAttribution.changed(before: [:], after: after, shared: true).count == 3,
+                "an agent that reports nothing is known only by the diff")
+    }
+
+    @Test func pathsRelativeToTheRepository() {
+        let root = "/private/tmp/lab/wordfreq"
+        #expect(TurnAttribution.relative(["/tmp/lab/wordfreq/wordfreq.py", "/tmp/lab/wordfreq-2/x.py", "/tmp/lab/other.py"],
+                                         to: root) == ["wordfreq.py"])
+    }
+
+    @Test func aReviewItemKeepsEarlierTurnsWhileUncommitted() {
+        let current = [FileChange(path: "a.py", added: 3, removed: 0, kind: .modified),
+                       FileChange(path: "b.py", added: 1, removed: 1, kind: .modified),
+                       FileChange(path: "theirs.py", added: 9, removed: 0, kind: .untracked)]
+        let files = TurnAttribution.reviewFiles(current: current, thisTurn: ["b.py"], earlier: ["a.py", "committed.py"])
+        #expect(files.map(\.path) == ["a.py", "b.py"])
+    }
+
+    @Test func fingerprintsChangeWhenAFileIsWritten() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("turn-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = [FileChange(path: "a.txt", added: 1, removed: 0, kind: .untracked)]
+        try "one\n".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let first = TurnAttribution.fingerprints(root: dir.path, files: file)
+        #expect(TurnAttribution.fingerprints(root: dir.path, files: file) == first, "stable while untouched")
+        try "one\ntwo\n".write(to: dir.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        #expect(TurnAttribution.fingerprints(root: dir.path, files: file) != first)
+        try FileManager.default.removeItem(at: dir.appendingPathComponent("a.txt"))
+        #expect(TurnAttribution.fingerprints(root: dir.path, files: file)["a.txt"] == "gone")
+    }
+
+    @Test func newFilesCountTheirLines() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lines-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func count(_ data: Data) throws -> Int {
+            let url = dir.appendingPathComponent(UUID().uuidString)
+            try data.write(to: url)
+            return Git.lineCount(atPath: url.path)
+        }
+        #expect(try count(Data("a\nb\n".utf8)) == 2)
+        #expect(try count(Data("a\nb".utf8)) == 2, "a last line without a newline")
+        #expect(try count(Data()) == 0)
+        #expect(try count(Data([0x50, 0x4E, 0x00, 0x0A])) == 0, "binary")
+        #expect(try count(Data(repeating: 0x0A, count: 2 << 20)) == 0, "too big to read")
     }
 }

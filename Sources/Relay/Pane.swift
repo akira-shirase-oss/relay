@@ -33,6 +33,8 @@ final class Pane: Identifiable {
     @ObservationIgnored var onCommandFinished: ((Pane) -> Void)?
     /// An agent finished a turn (waiting again, or its command ended).
     @ObservationIgnored var onTurnEnded: ((Pane) -> Void)?
+    /// An agent started working (a new turn, or work again after waiting).
+    @ObservationIgnored var onTurnStarted: ((Pane) -> Void)?
 
     @ObservationIgnored private let clock = OutputClock()
     @ObservationIgnored private var lastSeenOutput: Double = 0
@@ -59,6 +61,13 @@ final class Pane: Identifiable {
         Theme.apply(to: terminal, fontSize: fontSize)
         view.directoryProvider = { [weak self] in MainActor.assumeIsolated { self?.directory } }
         view.enableDrops()
+        // A submitted line starts the next turn of an agent that reports only
+        // finished turns (Codex); see ActivityTracker.reportsWorking.
+        view.onInput = { [weak self] data in
+            guard ActivityTracker.submitsLine(data) else { return }
+            let at = Date()
+            MainActor.assumeIsolated { self?.apply(.inputSubmitted(at: at)) }
+        }
         let proxy = PaneDelegate(pane: self)
         delegateProxy = proxy
         terminal.processDelegate = proxy
@@ -277,12 +286,14 @@ final class Pane: Identifiable {
         let agentBlockRunning = tracker.blocks.last.map { $0.isRunning && $0.agent != nil } ?? false
         let effects = next.handle(event)
         let nowWaiting: Bool = { if case .agentWaiting = next.activity { true } else { false } }()
+        let nowWorking: Bool = { if case .agentWorking = next.activity { true } else { false } }()
         let agentEnded = agentBlockRunning && next.blocks.last.map { !$0.isRunning } == true
         if next.activity != tracker.activity || next.blocks != tracker.blocks
             || next.directory != tracker.directory || next.needsAttention != tracker.needsAttention {
             tracker = next
         }
         if !effects.isEmpty { onEffects?(effects) }
+        if !wasAgentWorking && nowWorking { onTurnStarted?(self) }
         if (wasAgentWorking && nowWaiting) || agentEnded { onTurnEnded?(self) }
     }
 

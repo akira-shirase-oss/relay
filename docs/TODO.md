@@ -95,6 +95,27 @@ Status: [ ] not started · [~] in progress · [x] done (with the version it ship
       typed in when the agent waits; read receipts in `relay board` and the
       Team tab; a number or id reaches a session in another folder; inbox
       lines carry time and how to reply
+- [x] 0.8.0 Live team test (Claude Code builds, Codex tests, in a second
+      copy of Relay; every fix re-run live). Fixed:
+      - Codex would not start in "Relay decides": 0.178 removed
+        `--full-auto`; now `--sandbox workspace-write --ask-for-approval on-request`.
+      - A failed check was typed into whatever was on screen: it answered
+        Claude's folder-trust menu ("No, exit"). Check failures now go back
+        only when no question is on screen (PromptGuard), and only after a
+        turn that changed files (a reply no longer re-runs and re-sends them).
+      - Codex showed "waiting" through whole turns: its notify also fires
+        for the hidden turn that names a thread (`{"title": …}`), now
+        ignored; and an agent whose hook reports only finished turns starts
+        its next turn on a submitted line, keeping the silence guess.
+      - Review and the collision guard credited a turn with the whole dirty
+        tree (another agent's files, Relay's own `.relay/`): a turn now gets
+        what changed since it began, less what others reported meanwhile;
+        Review items keep earlier turns' files; new files count their lines.
+      - Claims were not enforced when Claude ran in its own auto or
+        accept-edits mode, or Relay in "ask": an edit to another session's
+        claimed file now makes Claude ask, in every mode.
+      - Inside a sandbox, `relay` said "Relay is not running"; it now says a
+        sandbox blocks it and to run the command outside (the primer too).
 
 ## Open decisions for the maintainer
 - Create a free Apple Development certificate (Xcode ▸ Settings ▸ Accounts ▸

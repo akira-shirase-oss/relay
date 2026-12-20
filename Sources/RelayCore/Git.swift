@@ -8,6 +8,10 @@ public struct FileChange: Equatable, Sendable, Identifiable {
     public let removed: Int
     public let kind: Kind
     public var id: String { path }
+
+    /// Relay's own project files (`.relay/checks.json`, the memory export):
+    /// written by Relay or the user, never an agent's work for review.
+    public var isRelayOwn: Bool { path == ".relay" || path.hasPrefix(".relay/") }
 }
 
 public struct GitError: Error, CustomStringConvertible, Sendable {
@@ -109,9 +113,21 @@ public struct Git: Sendable {
         }
         let untracked = try await run(["ls-files", "--others", "--exclude-standard", "-z"], in: directory)
         for path in untracked.split(separator: "\0") where !path.isEmpty {
-            result.append(FileChange(path: String(path), added: 0, removed: 0, kind: .untracked))
+            let lines = Self.lineCount(atPath: (directory as NSString).appendingPathComponent(String(path)))
+            result.append(FileChange(path: String(path), added: lines, removed: 0, kind: .untracked))
         }
         return result
+    }
+
+    /// Lines in a new file, as `git diff` would count them added: 0 for a
+    /// binary file (a NUL byte), a link, or one over `limit` bytes (not read).
+    static func lineCount(atPath path: String, limit: Int = 1 << 20) -> Int {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let size = (attributes[.size] as? NSNumber)?.intValue, size > 0, size <= limit,
+              let data = FileManager.default.contents(atPath: path), !data.contains(0) else { return 0 }
+        let newlines = data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+        return data.last == 0x0A ? newlines : newlines + 1
     }
 
     /// The patch for one file (untracked files are shown as all-added).

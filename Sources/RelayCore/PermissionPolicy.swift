@@ -15,7 +15,8 @@ public enum PermissionMode: String, Codable, CaseIterable, Sendable {
     /// Extra arguments for an agent started in a Relay session.
     public func flags(for agent: String) -> [String] {
         switch (self, agent) {
-        case (.relayDecides, "codex"): ["--full-auto"]
+        // What --full-auto meant; Codex 0.178 removed that flag and refuses to start with it.
+        case (.relayDecides, "codex"): ["--sandbox", "workspace-write", "--ask-for-approval", "on-request"]
         case (.fullAutonomy, "claude"): ["--dangerously-skip-permissions"]
         case (.fullAutonomy, "codex"): ["--dangerously-bypass-approvals-and-sandbox"]
         default: []
@@ -204,6 +205,21 @@ public enum PermissionPolicy {
     }
 
     /// Claude Code's PreToolUse hook output for a decision.
+    /// The file an editing tool call writes (absolute), for the claim check.
+    public static func editedPath(tool: String, input: [String: Any], directory: String) -> String? {
+        guard ["Edit", "MultiEdit", "Write", "NotebookEdit"].contains(tool),
+              let raw = (input["file_path"] ?? input["notebook_path"]) as? String, !raw.isEmpty else { return nil }
+        return raw.hasPrefix("/") ? raw : (directory as NSString).appendingPathComponent(raw)
+    }
+
+    /// The hook's answer. Relay's own "ask" prints nothing, so the agent
+    /// follows its own permission mode; `insist` makes it ask the user even
+    /// in Claude's auto or accept-edits mode (an edit to a file another
+    /// session has claimed).
+    public static func hookAnswer(_ decision: PermissionDecision, insist: Bool = false) -> String? {
+        decision.verdict == .ask && !insist ? nil : claudeHookOutput(decision)
+    }
+
     public static func claudeHookOutput(_ decision: PermissionDecision) -> String {
         let object: [String: Any] = ["hookSpecificOutput": [
             "hookEventName": "PreToolUse",

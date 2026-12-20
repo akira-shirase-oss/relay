@@ -7,6 +7,14 @@ import RelayCore
 final class RelayTerminalView: LocalProcessTerminalView {
     /// The session's current directory, for relative paths.
     var directoryProvider: (() -> String?)?
+    /// Every byte going to the program: typed keys, pastes and Relay's own
+    /// input (`relay send`, delivered messages).
+    var onInput: ((ArraySlice<UInt8>) -> Void)?
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        onInput?(data)
+        super.send(source: source, data: data)
+    }
 
     // MARK: Memory
 
