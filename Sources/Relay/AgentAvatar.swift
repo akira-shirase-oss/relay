@@ -90,6 +90,8 @@ struct AgentAvatar: View {
             .frame(width: d, height: d).overlay(Circle().stroke(ring, lineWidth: 1.5))
         case .agentWaiting:
             badgeCircle(Color(red: 0.93, green: 0.73, blue: 0.30), symbol: "exclamationmark", d: d)
+        case .agentDone:
+            badgeCircle(Color(white: 0.12), symbol: "checkmark", d: d, ink: Color(red: 0.50, green: 0.82, blue: 0.54))
         case .exited:
             badgeCircle(Color(white: 0.4), symbol: "xmark", d: d)
         case .idle:

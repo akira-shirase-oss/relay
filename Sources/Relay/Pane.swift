@@ -301,7 +301,7 @@ final class Pane: Identifiable {
         let agentBlockRunning = live.blocks.last.map { $0.isRunning && $0.agent != nil } ?? false
         let effects = next.handle(event)
         live = next
-        let nowWaiting: Bool = { if case .agentWaiting = next.activity { true } else { false } }()
+        let nowWaiting = next.activity.isAtPrompt
         let nowWorking: Bool = { if case .agentWorking = next.activity { true } else { false } }()
         let agentEnded = agentBlockRunning && next.blocks.last.map { !$0.isRunning } == true
         if next.activity != tracker.activity || next.blocks != tracker.blocks

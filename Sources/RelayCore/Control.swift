@@ -185,6 +185,7 @@ public extension Activity {
         case .running: "running"
         case .agentWorking: "working"
         case .agentWaiting: "waiting"
+        case .agentDone: "done"
         case .exited: "exited"
         }
     }

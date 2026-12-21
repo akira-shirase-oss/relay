@@ -103,6 +103,6 @@ enum Theme {
         }
     }
     static func label(for state: String) -> String {
-        ["waiting": "Needs you", "working": "Working", "running": "Running", "idle": "Idle", "exited": "Exited"][state] ?? state
+        ["waiting": "Needs you", "working": "Working", "done": "Done", "running": "Running", "idle": "Idle", "exited": "Exited"][state] ?? state
     }
 }

@@ -114,6 +114,8 @@ final class Session: Identifiable {
     var subtitle: String {
         switch activity {
         case .agentWaiting(_, let reason): return reason
+        // Its own summary, else what it was asked to do.
+        case .agentDone(_, let summary): return summary == "Turn finished" ? (focusedPane?.task.map { "Done: \($0)" } ?? "Turn finished") : summary
         // What it was asked to do, not the command that started it.
         case .agentWorking(let agent): return focusedPane?.task ?? "\(agent.name) is working"
         case .running(let command): return command
@@ -1085,7 +1087,9 @@ extension SessionStore {
 
     /// The pane in `session` an agent waits in, if any.
     private func waitingPane(_ session: Session) -> Pane? {
-        session.panes.first { if case .agentWaiting = $0.activity { true } else { false } }
+        session.panes.first {
+            switch $0.activity { case .agentWaiting, .agentDone: true; default: false }
+        }
     }
 
     /// Types queued messages into each agent that has been waiting for input
@@ -1447,7 +1451,7 @@ extension SessionStore {
                 // Send it back only while the agent waits for input, and never into a
                 // question on screen (a permission menu, a trust prompt): Return would
                 // pick its default answer. The next turn's checks run again.
-                if config.sendFailuresBack == true, case .agentWaiting = session.activity, let pane = session.focusedPane,
+                if config.sendFailuresBack == true, session.activity.isAtPrompt, let pane = session.focusedPane,
                    !PromptGuard.isAskingQuestion(screen: pane.screenText(lines: 40)) {
                     pane.send(command: result.failureNote)
                 }

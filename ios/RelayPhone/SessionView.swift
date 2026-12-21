@@ -129,7 +129,7 @@ struct SessionView: View {
 
     private var replyBar: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField(session.state == "waiting" ? "Reply…" : "Type a command or prompt…", text: $reply, axis: .vertical)
+            TextField(session.state == "waiting" || session.state == "done" ? "Reply…" : "Type a command or prompt…", text: $reply, axis: .vertical)
                 .lineLimit(1...5)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .focused($typing)

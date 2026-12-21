@@ -8,15 +8,26 @@ public enum Activity: Equatable, Sendable {
     case running(command: String)
     /// An agent is running and producing output.
     case agentWorking(Agent)
-    /// An agent is running but has gone quiet, asked for something, or said
-    /// it is done with its turn. `reason` is shown in the sidebar.
+    /// An agent asked for something (a permission, an answer), or went
+    /// quiet without hooks to say why. `reason` is shown in the sidebar.
     case agentWaiting(Agent, reason: String)
+    /// An agent finished its turn and is idle at its prompt. `summary` is its
+    /// own last words for the turn, or "Turn finished".
+    case agentDone(Agent, summary: String)
     /// The shell process itself has exited.
     case exited(code: Int32?)
 
+    /// An agent waiting at its prompt: asking something, or done with its turn.
+    public var isAtPrompt: Bool {
+        switch self {
+        case .agentWaiting, .agentDone: true
+        default: false
+        }
+    }
+
     public var agent: Agent? {
         switch self {
-        case .agentWorking(let a), .agentWaiting(let a, _): a
+        case .agentWorking(let a), .agentWaiting(let a, _), .agentDone(let a, _): a
         default: nil
         }
     }
@@ -24,9 +35,10 @@ public enum Activity: Equatable, Sendable {
     /// Higher is more important; used to summarise several panes.
     public var priority: Int {
         switch self {
-        case .agentWaiting: 4
-        case .agentWorking: 3
-        case .running: 2
+        case .agentWaiting: 5
+        case .agentWorking: 4
+        case .running: 3
+        case .agentDone: 2
         case .idle: 1
         case .exited: 0
         }
@@ -58,6 +70,8 @@ public enum ReportedStatus: Equatable, Sendable {
     case working
     case blocked(reason: String)
     case done
+    /// Done, with the agent's own summary of the turn.
+    case finished(summary: String)
     case idle
     case error(message: String?)
 }
@@ -196,7 +210,12 @@ public struct ActivityTracker: Sendable {
         case .notification(let title, let body):
             let text = [title, body].filter { !$0.isEmpty }.joined(separator: ": ")
             if let agent = currentAgent {
-                activity = .agentWaiting(agent, reason: text.isEmpty ? "Needs you" : text)
+                if Self.isIdleNotice(text) {
+                    // "Claude is waiting for your input": idle after a turn, not a question.
+                    if case .agentDone = activity {} else { activity = .agentDone(agent, summary: "Turn finished") }
+                } else {
+                    activity = .agentWaiting(agent, reason: text.isEmpty ? "Needs you" : text)
+                }
             }
             guard !isFocused else { return [] }
             needsAttention = true
@@ -207,7 +226,9 @@ public struct ActivityTracker: Sendable {
             guard !isFocused else { return [] }
             needsAttention = true
             if let agent = currentAgent {
-                activity = .agentWaiting(agent, reason: "Needs you")
+                // With hooks, they say exactly what the agent is doing; a bell
+                // (also rung for an idle notice) only asks for attention.
+                if !reportsStatus { activity = .agentWaiting(agent, reason: "Needs you") }
                 return [.notify(title: "\(agent.name) needs you", body: directory.map(Self.shortPath) ?? "")]
             }
             return []
@@ -224,8 +245,13 @@ public struct ActivityTracker: Sendable {
                 activity = .agentWaiting(agent, reason: reason)
                 return attention(agent, reason)
             case .done, .idle:
-                activity = .agentWaiting(agent, reason: "Turn finished")
+                // Already done (an idle notice after the turn): keep its summary.
+                if case .agentDone = activity { return [] }
+                activity = .agentDone(agent, summary: "Turn finished")
                 return attention(agent, "Turn finished")
+            case .finished(let summary):
+                activity = .agentDone(agent, summary: summary)
+                return attention(agent, summary)
             case .error(let message):
                 activity = .agentWaiting(agent, reason: message ?? "Error")
                 return attention(agent, message ?? "Error")
@@ -240,7 +266,11 @@ public struct ActivityTracker: Sendable {
             return []
 
         case .inputSubmitted(let at):
-            guard !reportsWorking, case .agentWaiting(let agent, _) = activity else { return [] }
+            guard !reportsWorking, let agent = currentAgent else { return [] }
+            switch activity {
+            case .agentWaiting, .agentDone: break
+            default: return []
+            }
             activity = .agentWorking(agent)
             lastOutput = at
             return []
@@ -255,6 +285,13 @@ public struct ActivityTracker: Sendable {
             guard ranLongEnough else { return [] }
             return attention(agent, "Waiting for you")
         }
+    }
+
+    /// An agent's notice that it is idle at its prompt, not asking anything:
+    /// Claude Code's "Claude is waiting for your input" (its idle_prompt).
+    public static func isIdleNotice(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return t.contains("waiting for your input") || t.contains("is idle")
     }
 
     /// Shown when an agent stops printing: a guess, so it is worded as one.

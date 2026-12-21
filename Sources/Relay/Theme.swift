@@ -73,6 +73,7 @@ extension Activity {
         case .running: "circle.lefthalf.filled"
         case .agentWorking: "circle.fill"
         case .agentWaiting: "exclamationmark.circle.fill"
+        case .agentDone: "checkmark.circle.fill"
         case .exited: "xmark.circle"
         }
     }
@@ -83,6 +84,7 @@ extension Activity {
         case .running: SwiftUI.Color(red: 0.50, green: 0.82, blue: 0.54)
         case .agentWorking: SwiftUI.Color(nsColor: Theme.accent)
         case .agentWaiting: SwiftUI.Color(red: 0.93, green: 0.73, blue: 0.30)
+        case .agentDone: SwiftUI.Color(red: 0.50, green: 0.82, blue: 0.54)
         case .exited: .secondary.opacity(0.5)
         }
     }
@@ -93,6 +95,7 @@ extension Activity {
         case .running(let command): command
         case .agentWorking(let agent): "\(agent.name) is working"
         case .agentWaiting(_, let reason): reason
+        case .agentDone(let agent, let summary): summary == "Turn finished" ? "\(agent.name) finished its turn" : summary
         case .exited(let code): code.map { "Exited (\($0))" } ?? "Exited"
         }
     }

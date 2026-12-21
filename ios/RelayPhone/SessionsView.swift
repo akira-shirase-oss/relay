@@ -8,7 +8,7 @@ struct SessionsView: View {
     @State private var starting = false
     @State private var settings = false
 
-    private static let order = ["waiting": 0, "working": 1, "running": 2, "idle": 3, "exited": 4]
+    private static let order = ["waiting": 0, "working": 1, "done": 2, "running": 3, "idle": 4, "exited": 5]
 
     var body: some View {
         @Bindable var client = client

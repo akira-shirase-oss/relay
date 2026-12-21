@@ -233,7 +233,7 @@ import Testing
     }
 
     @Test func finishedTurnsKeepTheAgentsSummary() {
-        #expect(AgentHooks.status(state: "done", reason: "Refactor done") == .blocked(reason: "Refactor done"))
+        #expect(AgentHooks.status(state: "done", reason: "Refactor done") == .finished(summary: "Refactor done"))
         #expect(AgentHooks.status(state: "done", reason: "Turn finished") == .done)
         #expect(AgentHooks.status(state: "done", reason: nil) == .done)
         #expect(AgentHooks.status(state: "nap", reason: nil) == nil)
@@ -297,7 +297,7 @@ import Testing
         #expect(tracker.handle(.tick(at(60))).isEmpty, "no quiet guess once the agent reports itself")
         #expect(tracker.activity == .agentWorking(AgentCatalog.known[0]))
         tracker.handle(.reported(.done))
-        #expect(tracker.activity == .agentWaiting(AgentCatalog.known[0], reason: "Turn finished"))
+        #expect(tracker.activity == .agentDone(AgentCatalog.known[0], summary: "Turn finished"))
         tracker.handle(.commandFinished(exitCode: 0, at: at(70)))
         #expect(!tracker.reportsStatus, "reset when the agent exits")
     }
@@ -311,9 +311,9 @@ import Testing
         tracker.handle(.commandStarted("codex", at: at(0)))
         tracker.handle(.output(at: at(1)))
         tracker.handle(.reported(.done))
-        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"))
+        #expect(tracker.activity == .agentDone(codex, summary: "Turn finished"))
         tracker.handle(.output(at: at(2)))
-        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"), "typing echo is not work")
+        #expect(tracker.activity == .agentDone(codex, summary: "Turn finished"), "typing echo is not work")
         tracker.handle(.inputSubmitted(at: at(3)))
         #expect(tracker.activity == .agentWorking(codex))
         tracker.handle(.output(at: at(4)))
@@ -322,7 +322,7 @@ import Testing
                 "the silence guess still applies between its reports")
         tracker.handle(.output(at: at(41)))
         tracker.handle(.reported(.done))
-        #expect(tracker.activity == .agentWaiting(codex, reason: "Turn finished"))
+        #expect(tracker.activity == .agentDone(codex, summary: "Turn finished"))
     }
 
     @Test func anAgentReportingWorkIgnoresInputAndSilence() {
@@ -332,7 +332,7 @@ import Testing
         tracker.handle(.reported(.working))
         tracker.handle(.reported(.done))
         tracker.handle(.inputSubmitted(at: at(5)))
-        #expect(tracker.activity == .agentWaiting(claude, reason: "Turn finished"),
+        #expect(tracker.activity == .agentDone(claude, summary: "Turn finished"),
                 "Return on an empty prompt starts nothing; its hook says when work starts")
     }
 

@@ -59,7 +59,15 @@ public enum AgentHooks {
         case "PostToolUse":
             report = Report(state: "working", reason: nil, agent: "claude")
         case "Notification":
-            report = Report(state: "waiting", reason: message ?? "Needs you", agent: "claude")
+            // idle_prompt ("Claude is waiting for your input") comes a minute
+            // after a turn ends: idle, not a question. The rest (permission
+            // prompts, questions) need you.
+            let kind = object["notification_type"] as? String
+            if kind == "idle_prompt" || (kind == nil && ActivityTracker.isIdleNotice(message ?? "")) {
+                report = Report(state: "done", reason: nil, agent: "claude")
+            } else {
+                report = Report(state: "waiting", reason: message ?? "Needs you", agent: "claude")
+            }
         case "Stop":
             // Claude's own last words for the turn, first line.
             let last = (object["last_assistant_message"] as? String)?
@@ -114,7 +122,7 @@ public enum AgentHooks {
         case "working": .working
         case "waiting": .blocked(reason: reason ?? "Needs you")
         // A finished turn with the agent's own summary shows that summary.
-        case "done": reason.flatMap { $0 == "Turn finished" ? nil : ReportedStatus.blocked(reason: $0) } ?? .done
+        case "done": reason.flatMap { $0 == "Turn finished" ? nil : ReportedStatus.finished(summary: $0) } ?? .done
         default: nil
         }
     }
