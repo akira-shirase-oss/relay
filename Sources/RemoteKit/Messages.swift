@@ -107,6 +107,9 @@ public enum MacMessage: Equatable, Sendable {
         /// Full Control is on: the phone may start and close sessions.
         public var fullControl: Bool
         public var sentAt: Date
+        /// The Mac keeps a watched screen coming (Relay 0.9+). Older Macs
+        /// answer only a direct `screen` request: the phone asks for it.
+        public var canWatch: Bool = true
     }
 
     public struct Catalog: Codable, Equatable, Sendable {
@@ -143,7 +146,8 @@ public enum MacMessage: Equatable, Sendable {
             let ms = (o["t"] as? NSNumber)?.doubleValue ?? 0
             return .state(State(host: o["host"] as? String ?? "Mac", sessions: sessions,
                                 fullControl: o["full"] as? Bool ?? false,
-                                sentAt: Date(timeIntervalSince1970: ms / 1000)))
+                                sentAt: Date(timeIntervalSince1970: ms / 1000),
+                                canWatch: o["full"] != nil))
         case "screen":
             guard let s, let text else { return nil }
             return .screen(session: s, text: text)

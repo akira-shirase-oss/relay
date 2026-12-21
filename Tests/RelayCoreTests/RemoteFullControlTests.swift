@@ -81,4 +81,15 @@ import RemoteKit
         #expect(text.hasSuffix("line 2999 of a long reply with some words"))
         #expect(MacMessage.decode(Data(#"{"k":"mystery"}"#.utf8)) == nil)
     }
+
+    /// Relay 0.8 sends no "full" in its state and has no watch: the phone
+    /// must ask for screens itself, or a session never loads.
+    @Test func olderMacIsSeenAsUnableToWatch() {
+        let old = #"{"k":"state","host":"Mac","t":1,"sessions":[]}"#
+        let new = #"{"k":"state","host":"Mac","t":1,"sessions":[],"full":false}"#
+        guard case .state(let a)? = MacMessage.decode(Data(old.utf8)),
+              case .state(let b)? = MacMessage.decode(Data(new.utf8)) else { Issue.record("state"); return }
+        #expect(!a.canWatch)
+        #expect(b.canWatch)
+    }
 }

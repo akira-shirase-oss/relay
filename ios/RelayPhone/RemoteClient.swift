@@ -30,6 +30,9 @@ final class RemoteClient {
     @ObservationIgnored private var renewer: Task<Void, Never>?
     @ObservationIgnored private var lastEventID: String?
     @ObservationIgnored private var watching: String??
+    /// False for a Mac on Relay 0.8 or older: it has no watch, so the phone
+    /// asks for the watched screen itself.
+    @ObservationIgnored private var macCanWatch = true
     @ObservationIgnored private var sending: Task<Void, Never>?
     @ObservationIgnored private let urlSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -77,7 +80,7 @@ final class RemoteClient {
         listener?.cancel()
         listener = Task { [weak self] in await self?.listen(p) }
         send(.hello)
-        if let watching { send(.watch(session: watching)) }
+        if let watching { watch(watching) }
     }
 
     func disconnect() {
@@ -121,6 +124,11 @@ final class RemoteClient {
         case .state(let s):
             guard Date().timeIntervalSince(s.sentAt) < 600 else { return }
             host = s.host; sessions = s.sessions; fullControl = s.fullControl
+            if macCanWatch != s.canWatch, case .some(let session) = watching {
+                macCanWatch = s.canWatch
+                watch(session)
+            }
+            macCanWatch = s.canWatch
             lastStateAt = Date(); status = .online
             #if DEBUG
             // Simulator end-to-end runs: start this command once, as the Start screen would.
@@ -169,15 +177,26 @@ final class RemoteClient {
 
     /// Keeps the Mac sending this session's screen (nil: the list) while
     /// the phone shows it. The Mac's lease is 45 s; renew every 30 s.
+    /// On an older Mac (no watch) it asks for the screen every 10 s instead,
+    /// which stays within ntfy.sh's sustained limit.
     func watch(_ session: String?) {
         watching = .some(session)
-        send(.watch(session: session))
+        // Ask for the screen at once: every Mac version answers this.
+        if let session { send(.screen(session: session)) }
+        let canWatch = macCanWatch
+        if canWatch { send(.watch(session: session)) }
         renewer?.cancel()
         renewer = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(30))
+                try? await Task.sleep(for: .seconds(canWatch ? 30 : 10))
                 guard !Task.isCancelled else { return }
-                self?.send(.watch(session: session))
+                if canWatch {
+                    self?.send(.watch(session: session))
+                } else if let session {
+                    self?.send(.screen(session: session))
+                } else {
+                    self?.send(.hello)
+                }
             }
         }
     }
