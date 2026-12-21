@@ -50,8 +50,17 @@ $('unpair').addEventListener('click', () => {
 
 // ---- Connection ----------------------------------------------------------
 
+let connecting = false;
 async function connect() {
+  // Startup and "page visible again" can both ask at once: one stream only.
+  if (connecting) return;
+  connecting = true;
+  try { await openStream(); } finally { connecting = false; }
+}
+
+async function openStream() {
   source?.close();
+  source = null;
   setDot('connecting');
   if (isFirebase(ch.server)) {
     // Firebase keeps what nobody read: start from an empty inbox.
@@ -108,15 +117,21 @@ let lastHello = 0;
 function hello() {
   // ntfy's stream also sends a named "open" event: one hello is enough.
   if (Date.now() - lastHello < 2000) return;
-  lastHello = Date.now();
+  const sentAt = Date.now();
+  lastHello = sentAt;
   send({ k: 'hello' });
   clearTimeout(waitTimer);
+  // No answer in 4 s: ask once more (a message can be lost while the stream
+  // opens), then say so at 9 s.
   waitTimer = setTimeout(() => {
-    if (Date.now() - lastState > 9000) {
+    if (lastState >= sentAt) return;
+    send({ k: 'hello' });
+    waitTimer = setTimeout(() => {
+      if (lastState >= sentAt) return;
       setDot('offline');
       notice('Your Mac did not answer. Is Relay open, with Remote Control on?');
-    }
-  }, 9000);
+    }, 5000);
+  }, 4000);
 }
 
 document.addEventListener('visibilitychange', () => {
