@@ -85,8 +85,24 @@ public enum Conversations {
     public static func resumeCommand(agent: String, id: String, launchCommand: String?) -> String? {
         guard let id = AgentHooks.safeConversationID(id) else { return nil }
         let words = launchCommand.map(AgentCatalog.tokenize) ?? []
-        let start = words.firstIndex { AgentCatalog.programName($0) == agent } ?? words.endIndex
-        let args = Array(words.dropFirst(min(start + 1, words.count)))
+        // The program as launched: the agent itself, or a wrapper named after
+        // it (`claude-acct personal`, `claude-work`) that picks the account.
+        let start = words.firstIndex {
+            let name = AgentCatalog.programName($0)
+            return name == agent || name.hasPrefix(agent + "-")
+        } ?? words.endIndex
+        var launcher = agent
+        var argsStart = min(start + 1, words.count)
+        if start < words.count, AgentCatalog.programName(words[start]) != agent,
+           AgentCatalog.programName(words[start]) != (agent == "claude" ? "claude-code" : agent) {
+            launcher = SSH.quote(words[start])
+            // One plain word after it is the wrapper's own argument (an account name).
+            if argsStart < words.count, isPlainWord(words[argsStart]) {
+                launcher += " " + words[argsStart]
+                argsStart += 1
+            }
+        }
+        let args = Array(words.dropFirst(argsStart))
         let valueFlags: Set<String> = agent == "codex"
             ? ["-s", "--sandbox", "-a", "--ask-for-approval", "-m", "--model", "-p", "--profile", "-c", "--config"]
             : ["--model", "--permission-mode", "--add-dir", "--settings"]
@@ -102,9 +118,15 @@ public enum Conversations {
         }
         let flags = kept.map(SSH.quote).joined(separator: " ")
         switch agent {
-        case "claude": return (["claude", "--resume", id] + (flags.isEmpty ? [] : [flags])).joined(separator: " ")
-        case "codex": return (["codex", "resume"] + (flags.isEmpty ? [] : [flags]) + [id]).joined(separator: " ")
+        case "claude": return ([launcher, "--resume", id] + (flags.isEmpty ? [] : [flags])).joined(separator: " ")
+        case "codex": return ([launcher, "resume"] + (flags.isEmpty ? [] : [flags]) + [id]).joined(separator: " ")
         default: return nil
         }
+    }
+
+    /// Letters, digits, `-` and `_`, up to 20 characters: an account name, not a prompt.
+    static func isPlainWord(_ word: String) -> Bool {
+        (1...20).contains(word.count) && !word.hasPrefix("-")
+            && word.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
     }
 }

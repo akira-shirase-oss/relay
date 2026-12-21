@@ -34,8 +34,27 @@ struct SidebarView: View {
         }
     }
 
+    /// An agent waiting for an answer, a permission or a review of its turn.
+    private static func needsYou(_ session: Session) -> Bool {
+        if case .agentWaiting = session.activity { true } else { false }
+    }
+
     private var fullList: some View {
         List(selection: selection) {
+            // Sessions that need you first, wherever they live (a collapsed
+            // child included); they leave their folder until answered.
+            let waiting = store.sessions.filter(Self.needsYou)
+            if !waiting.isEmpty {
+                Section {
+                    ForEach(waiting) { row($0, flat: true) }
+                } header: {
+                    HStack {
+                        Text("Needs you")
+                        Spacer()
+                        Text("\(waiting.count)").foregroundStyle(Self.waitingColor)
+                    }
+                }
+            }
             ForEach(store.folders) { folder in
                 Section(isExpanded: expanded(folder)) {
                     let members = store.sessions.filter { $0.folderID == folder.id }
@@ -46,26 +65,16 @@ struct SidebarView: View {
                         .buttonStyle(.plain)
                         .padding(.leading, 23)
                     }
-                    ForEach(members.filter { !store.isHidden($0) }) { row($0) }
+                    ForEach(members.filter { !store.isHidden($0) && !Self.needsYou($0) }) { row($0) }
                 } header: {
                     folderHeader(folder)
                 }
             }
             Section {
-                ForEach(store.sessions.filter { $0.folderID == nil && !store.isHidden($0) }) { row($0) }
+                ForEach(store.sessions.filter { $0.folderID == nil && !store.isHidden($0) && !Self.needsYou($0) }) { row($0) }
             } header: {
-                // Only this section's own: folders show theirs on their headers.
-                let unfiledWaiting = store.sessions.filter { session in
-                    guard session.folderID == nil, case .agentWaiting = session.activity else { return false }
-                    return true
-                }.count
-                HStack {
-                    Text(store.folders.isEmpty ? "Sessions" : "Other sessions")
-                    Spacer()
-                    if unfiledWaiting > 0 {
-                        Text("\(unfiledWaiting) waiting").foregroundStyle(Self.waitingColor)
-                    }
-                }
+                // Waiting sessions are counted in Needs you.
+                Text(store.folders.isEmpty ? "Sessions" : "Other sessions")
             }
         }
         .listStyle(.sidebar)
@@ -153,9 +162,10 @@ struct SidebarView: View {
 
     // MARK: Session row
 
-    private func row(_ session: Session) -> some View {
+    /// `flat`: shown out of its tree (the Needs you section), so not indented.
+    private func row(_ session: Session, flat: Bool = false) -> some View {
         let index = store.sessions.firstIndex { $0.id == session.id } ?? 99
-        let depth = store.depth(of: session)
+        let depth = flat ? 0 : store.depth(of: session)
         let kids = store.children(of: session)
         return HStack(spacing: 8) {
             if depth > 0 {
@@ -210,7 +220,8 @@ struct SidebarView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    // A task or a reason reads from its start; a path keeps both ends.
+                    .truncationMode(session.activity.agent != nil ? .tail : .middle)
             }
             Spacer(minLength: 4)
             let unread = store.unreadCount(session)

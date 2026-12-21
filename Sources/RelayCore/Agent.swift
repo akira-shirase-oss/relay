@@ -111,7 +111,14 @@ public enum AgentCatalog {
                 words.removeFirst()
                 continue
             }
-            return byCommand[programName(word)]
+            let name = programName(word)
+            if let agent = byCommand[name] { return agent }
+            // Account and wrapper scripts named after an agent:
+            // `claude-personal`, `claude-acct work`, `codex-work`.
+            if let dash = name.firstIndex(of: "-"), dash != name.startIndex {
+                return byCommand[String(name[..<dash])]
+            }
+            return nil
         }
         return nil
     }

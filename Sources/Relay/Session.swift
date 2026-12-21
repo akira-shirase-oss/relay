@@ -114,6 +114,8 @@ final class Session: Identifiable {
     var subtitle: String {
         switch activity {
         case .agentWaiting(_, let reason): return reason
+        // What it was asked to do, not the command that started it.
+        case .agentWorking(let agent): return focusedPane?.task ?? "\(agent.name) is working"
         case .running(let command): return command
         default:
             if let openedBy, isUnseen || focusedPane?.blocks.count ?? 0 <= 1 { return "↳ from \(openedBy)" }
@@ -1211,7 +1213,7 @@ extension SessionStore {
 
         case .context:
             guard let sender, let pane = sender.focusedPane else { return ControlResponse() }
-            _ = pane.report(state: request.state ?? "", reason: nil, agent: request.agent, conversation: request.conversation)
+            _ = pane.report(state: request.state ?? "", reason: request.text, agent: request.agent, conversation: request.conversation)
             let b = board(key)
             // SessionStart (no state) begins a conversation: it gets the recent
             // notes and the project memory; each prompt after that only what is new.

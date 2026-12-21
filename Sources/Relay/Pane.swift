@@ -20,12 +20,17 @@ final class Pane: Identifiable {
     let id = UUID()
     @ObservationIgnored let terminal: LocalProcessTerminalView
     @ObservationIgnored let host: PaneHostView
+    /// What views observe: rewritten only when activity, blocks, directory or
+    /// attention change, so they are not invalidated every second.
     private(set) var tracker = ActivityTracker()
+    /// The tracker's whole state, every change kept (whether hooks report
+    /// working, when output last came...). Reads go here.
+    @ObservationIgnored private var live = ActivityTracker()
     private(set) var title: String?
 
     /// Set by the session store; drives notifications and attention.
     var isFocused = false {
-        didSet { if isFocused != oldValue { tracker.isFocused = isFocused } }
+        didSet { if isFocused != oldValue { live.isFocused = isFocused; tracker.isFocused = isFocused } }
     }
 
     @ObservationIgnored var onEffects: (([ActivityEffect]) -> Void)?
@@ -94,7 +99,8 @@ final class Pane: Identifiable {
         let env = AppEnvironment.shared
         let shellName = URL(fileURLWithPath: env.shell).lastPathComponent
         let cwd = directory.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil } ?? NSHomeDirectory()
-        tracker.handle(.directoryChanged(cwd))
+        live.handle(.directoryChanged(cwd))
+        tracker = live
         pendingCommand = command
         let shellEnvironment = env.environmentForShell(sessionID: sessionID, socketPath: ControlSocket.path())
         terminal.startProcess(executable: env.shell, args: [], environment: shellEnvironment,
@@ -125,13 +131,22 @@ final class Pane: Identifiable {
 
     /// The command that resumes this pane's agent conversation, once known.
     private(set) var resumeCommand: String?
+    /// What the agent was last asked to do (the first line of the prompt).
+    private(set) var task: String?
 
     func report(state: String, reason: String?, agent: String?, conversation: String? = nil) -> Bool {
-        if let agent, let resume = AgentHooks.resumeCommand(agent: agent, conversation: conversation) {
+        // Resumed the way it was launched (account wrapper and flags kept).
+        let launch = live.blocks.last.flatMap { $0.isRunning ? $0.command : nil }
+        if let agent, let id = conversation.flatMap(AgentHooks.safeConversationID),
+           let resume = Conversations.resumeCommand(agent: agent, id: id, launchCommand: launch) {
+            resumeCommand = resume
+        } else if let agent, let resume = AgentHooks.resumeCommand(agent: agent, conversation: conversation) {
             resumeCommand = resume
         }
         if let conversation = conversation.flatMap(AgentHooks.safeConversationID) { conversationID = conversation }
         if state.isEmpty { return true } // SessionStart: only the conversation id
+        // A working report's reason is the prompt it is working on.
+        if state == "working", let prompt = reason.map(PaneDelegate.clean), !prompt.isEmpty { task = prompt }
         guard let status = AgentHooks.status(state: state, reason: reason.map(PaneDelegate.clean)) else { return false }
         let hint = agent.flatMap { name in AgentCatalog.known.first { $0.command == name } }
         apply(.reported(status, agent: hint))
@@ -162,7 +177,7 @@ final class Pane: Identifiable {
 
     /// The running agent and its conversation, if Relay can tell.
     func findConversation() -> (agent: String, id: String, directory: String, startedAt: Date)? {
-        guard let block = tracker.blocks.last(where: { $0.agent != nil }), let agent = block.agent,
+        guard let block = live.blocks.last(where: { $0.agent != nil }), let agent = block.agent,
               let directory = block.directory ?? self.directory,
               SSH.host(inCommandLine: block.command) == nil, Sandboxes.name(inCommandLine: block.command) == nil else { return nil }
         if let conversationID { return (agent.command, conversationID, directory, block.startedAt) }
@@ -194,7 +209,7 @@ final class Pane: Identifiable {
     /// Code's projects folder, Codex's sessions) by folder and start time.
     func findResumeCommand() -> String? {
         if let resumeCommand { return resumeCommand }
-        guard let block = tracker.blocks.last, block.isRunning, let agent = block.agent,
+        guard let block = live.blocks.last, block.isRunning, let agent = block.agent,
               let directory = block.directory ?? self.directory,
               SSH.host(inCommandLine: block.command) == nil,
               Sandboxes.name(inCommandLine: block.command) == nil else { return nil }
@@ -254,9 +269,9 @@ final class Pane: Identifiable {
         case .commandStart(let line):
             apply(.commandStarted(line, at: at))
         case .commandEnd(let code):
-            let wasRunning = tracker.blocks.last?.isRunning == true
+            let wasRunning = live.blocks.last?.isRunning == true
             // The agent was quit: nothing to resume after a restart.
-            if wasRunning, tracker.blocks.last?.agent != nil { resumeCommand = nil }
+            if wasRunning, live.blocks.last?.agent != nil { resumeCommand = nil }
             apply(.commandFinished(exitCode: code, at: at))
             if wasRunning { onCommandFinished?(self) }
         }
@@ -281,10 +296,11 @@ final class Pane: Identifiable {
     fileprivate func apply(_ event: ActivityTracker.Event) {
         // Only write when something changes, so SwiftUI views observing
         // this pane are not invalidated every second.
-        var next = tracker
-        let wasAgentWorking: Bool = { if case .agentWorking = tracker.activity { true } else { false } }()
-        let agentBlockRunning = tracker.blocks.last.map { $0.isRunning && $0.agent != nil } ?? false
+        var next = live
+        let wasAgentWorking: Bool = { if case .agentWorking = live.activity { true } else { false } }()
+        let agentBlockRunning = live.blocks.last.map { $0.isRunning && $0.agent != nil } ?? false
         let effects = next.handle(event)
+        live = next
         let nowWaiting: Bool = { if case .agentWaiting = next.activity { true } else { false } }()
         let nowWorking: Bool = { if case .agentWorking = next.activity { true } else { false } }()
         let agentEnded = agentBlockRunning && next.blocks.last.map { !$0.isRunning } == true

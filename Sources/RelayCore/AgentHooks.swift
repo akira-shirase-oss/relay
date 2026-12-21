@@ -52,7 +52,8 @@ public enum AgentHooks {
         var report: Report?
         switch event {
         case "UserPromptSubmit":
-            report = Report(state: "working", reason: nil, agent: "claude", wantsContext: true)
+            // The task in a few words: what the sidebar shows while it works.
+            report = Report(state: "working", reason: promptLine(object["prompt"]), agent: "claude", wantsContext: true)
         case "SessionStart":
             report = Report(state: "", reason: nil, agent: "claude", wantsContext: true)
         case "PostToolUse":
@@ -90,6 +91,14 @@ public enum AgentHooks {
         default:
             return nil
         }
+    }
+
+    /// The first non-empty line of a prompt, at most 100 characters.
+    static func promptLine(_ raw: Any?) -> String? {
+        guard let text = raw as? String else { return nil }
+        let line = text.split(whereSeparator: \.isNewline).lazy
+            .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
+        return line.map { $0.count > 100 ? String($0.prefix(99)) + "…" : $0 }
     }
 
     /// A reply that is exactly `{"title": "…"}`.

@@ -143,6 +143,7 @@ case .hook(let source, let payload, let then):
             var request = ControlRequest(command: .context, session: session,
                                          state: report.state.isEmpty ? nil : report.state, agent: report.agent)
             request.conversation = report.conversation
+            request.text = report.reason // the prompt's first line
             let reply = try? ControlSocket.send(request, to: socketPath, timeout: 2)
             if let context = reply?.text, !context.isEmpty {
                 let event = report.state.isEmpty ? "SessionStart" : "UserPromptSubmit"

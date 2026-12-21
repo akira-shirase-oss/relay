@@ -67,7 +67,11 @@ public enum ShellIntegration {
     }
 
     __relay_preexec() {
-      __relay_urlencode "$1"
+      # An alias (`cc`, `claude-personal`): send what it expands to, so the
+      # agent behind it is recognised. zsh gives the expanded line as $2.
+      local line="$1"
+      (( ${+aliases[${${(z)1}[1]}]} )) && line="$2"
+      __relay_urlencode "$line"
       printf '\e]133;C;cmdline_url=%s\a' "$REPLY"
       __relay_running=1
     }
