@@ -33,10 +33,21 @@ running command-line coding agents. Read `README.md` first.
   2026-12-19). Off until the user turns it on; outgoing HTTPS to an ntfy
   server only; every message end-to-end sealed (`RemoteEnvelope`), fresh
   within two minutes and accepted once (`RemoteInbox`); paired by QR code,
-  revoked by a new key. The phone gets exactly `relay list/read/key/send`,
-  through `SessionStore.handle`: never widen that without the maintainer.
-  Keep `docs/remote/relay-remote.js` and `Remote.swift` in step: the test
-  vector in `RemoteTests` and `docs/remote/test.mjs` must both pass.
+  revoked by a new key. By default the phone gets exactly `relay
+  list/read/key/send` (+ watch, last reply), through `SessionStore.handle`.
+  **Full Control** (maintainer's decision, 2026-12-20; its own Settings
+  switch, off by default) adds `relay new/close`: any agent or command in any
+  directory. Gate every new power on `RemoteCommand.needsFullControl`; never
+  widen further without the maintainer. Pairing/sealing and the phone's
+  message types live in `RemoteKit` (Foundation + CryptoKit only: it builds
+  for iOS). Keep `docs/remote/relay-remote.js`, `RemoteKit` and `Remote.swift`
+  in step: `RemoteTests`, `RemoteFullControlTests` and `docs/remote/test.mjs`
+  must all pass.
+- **The iPhone app** is `ios/` (SwiftUI, iOS 17, XcodeGen; see
+  `ios/README.md`). It uses `RemoteKit` from this package, Face ID before
+  anything is shown, and the pairing in the Keychain. Test-only switches
+  (`RELAY_TEST_LINK`, `RELAY_TEST_NO_LOCK`, `RELAY_TEST_START_COMMAND`) exist
+  in DEBUG builds only.
 - Automated runs (`RELAY_SNAPSHOT_DIR`, `RELAY_TEST_MODE=1`) use a separate
   settings domain (`AppDefaults`) and post no notifications; never test against
   the user's folders or recents.
@@ -46,6 +57,7 @@ running command-line coding agents. Read `README.md` first.
 ```sh
 swift test
 node docs/remote/test.mjs          # the phone page's crypto matches Remote.swift
+(cd ios && xcodegen generate && xcodebuild -scheme RelayPhone -destination 'generic/platform=iOS Simulator' build)
 scripts/bundle.sh
 RELAY_SNAPSHOT_DIR=/tmp/relay-snaps build/Relay.app/Contents/MacOS/Relay
 ```

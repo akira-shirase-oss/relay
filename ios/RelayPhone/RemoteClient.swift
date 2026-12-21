@@ -1,0 +1,212 @@
+import Foundation
+import Observation
+import RemoteKit
+import Security
+
+/// The phone's end of Remote Control: listens on the Mac's topic, sends
+/// sealed commands on the phone's topic. Same format as the web page.
+@MainActor
+@Observable
+final class RemoteClient {
+    enum Status: Equatable { case unpaired, connecting, online, offline(String) }
+
+    private(set) var pairing: RemotePairing?
+    private(set) var status: Status = .unpaired
+    private(set) var host = "Mac"
+    private(set) var sessions: [MacMessage.Session] = []
+    private(set) var fullControl = false
+    private(set) var screens: [String: String] = [:]
+    private(set) var screenTimes: [String: Date] = [:]
+    private(set) var replies: [String: String] = [:]
+    private(set) var catalog: MacMessage.Catalog?
+    private(set) var lastStateAt: Date?
+    /// The latest notice from the Mac, shown as a banner.
+    var notice: String?
+    /// A session the phone just started: the app opens it.
+    var justStarted: MacMessage.Session?
+
+    @ObservationIgnored private var testStarted = false
+    @ObservationIgnored private var listener: Task<Void, Never>?
+    @ObservationIgnored private var renewer: Task<Void, Never>?
+    @ObservationIgnored private var lastEventID: String?
+    @ObservationIgnored private var watching: String??
+    @ObservationIgnored private var sending: Task<Void, Never>?
+    @ObservationIgnored private let urlSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 100 // ntfy keeps a subscription alive every 45 s
+        config.waitsForConnectivity = true
+        return URLSession(configuration: config)
+    }()
+
+    init() {
+        #if DEBUG
+        // Simulator end-to-end runs: SIMCTL_CHILD_RELAY_TEST_LINK=<pairing link>.
+        if let link = ProcessInfo.processInfo.environment["RELAY_TEST_LINK"], RemotePairing.parse(link) != nil {
+            Keychain.save(link)
+        }
+        #endif
+        pairing = Keychain.load().flatMap(RemotePairing.parse)
+        if pairing != nil { status = .connecting }
+    }
+
+    // MARK: Pairing
+
+    @discardableResult
+    func pair(with text: String) -> Bool {
+        guard let p = RemotePairing.parse(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        Keychain.save(p.link.absoluteString)
+        pairing = p
+        sessions = []; screens = [:]; replies = [:]; catalog = nil; lastEventID = nil
+        connect()
+        return true
+    }
+
+    func unpair() {
+        listener?.cancel(); renewer?.cancel()
+        Keychain.delete()
+        pairing = nil
+        status = .unpaired
+        sessions = []; screens = [:]; replies = [:]; catalog = nil
+    }
+
+    // MARK: Connection
+
+    /// (Re)connects and asks for the current state. Call when the app comes forward.
+    func connect() {
+        guard let p = pairing else { return }
+        listener?.cancel()
+        listener = Task { [weak self] in await self?.listen(p) }
+        send(.hello)
+        if let watching { send(.watch(session: watching)) }
+    }
+
+    func disconnect() {
+        listener?.cancel(); listener = nil
+        renewer?.cancel(); renewer = nil
+    }
+
+    private func listen(_ p: RemotePairing) async {
+        var delay: Double = 1
+        while !Task.isCancelled {
+            if status != .online { status = .connecting }
+            var url = p.server.appending(path: p.macTopic).appending(path: "json")
+            // Only what is new: older screens are stale.
+            url.append(queryItems: [URLQueryItem(name: "since", value: lastEventID ?? "20s")])
+            do {
+                let (bytes, response) = try await urlSession.bytes(for: URLRequest(url: url))
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200 else { throw RemoteError(code == 429 ? "the ntfy server is limiting messages" : "server answered \(code)") }
+                delay = 1
+                for try await line in bytes.lines {
+                    if Task.isCancelled { return }
+                    receive(line, p)
+                }
+            } catch {
+                if Task.isCancelled { return }
+                status = .offline((error as? RemoteError)?.description ?? error.localizedDescription)
+            }
+            try? await Task.sleep(for: .seconds(delay))
+            delay = min(delay * 2, 30)
+        }
+    }
+
+    private func receive(_ line: String, _ p: RemotePairing) {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
+        if o["event"] as? String == "open", lastStateAt == nil { status = .connecting }
+        guard o["event"] as? String == "message", let message = o["message"] as? String else { return }
+        if let id = o["id"] as? String { lastEventID = id }
+        guard let json = RemoteEnvelope.open(message, key: p.macKey, topic: p.macTopic),
+              let msg = MacMessage.decode(json) else { return }
+        switch msg {
+        case .state(let s):
+            guard Date().timeIntervalSince(s.sentAt) < 600 else { return }
+            host = s.host; sessions = s.sessions; fullControl = s.fullControl
+            lastStateAt = Date(); status = .online
+            #if DEBUG
+            // Simulator end-to-end runs: start this command once, as the Start screen would.
+            if let cmd = ProcessInfo.processInfo.environment["RELAY_TEST_START_COMMAND"], !testStarted {
+                testStarted = true
+                send(.start(.init(directory: "~", command: cmd, title: "phone test")))
+            }
+            #endif
+        case .screen(let id, let text):
+            screens[id] = text; screenTimes[id] = Date()
+            if status != .online { status = .online }
+        case .notice(let text, _):
+            notice = text
+        case .catalog(let c):
+            catalog = c; fullControl = c.full
+        case .started(let id, let title):
+            justStarted = sessions.first { $0.id == id }
+                ?? MacMessage.Session(id: id, number: 0, title: title, state: "running")
+        case .reply(let id, let text):
+            replies[id] = text
+        }
+    }
+
+    // MARK: Commands
+
+    func send(_ command: PhoneCommand) {
+        guard let p = pairing, let sealed = try? RemoteEnvelope.seal(command.json(), key: p.phoneKey, topic: p.phoneTopic) else { return }
+        let previous = sending
+        let session = urlSession
+        sending = Task { [weak self] in
+            await previous?.value
+            var request = URLRequest(url: p.server.appending(path: p.phoneTopic), timeoutInterval: 15)
+            request.httpMethod = "POST"
+            request.httpBody = Data(sealed.utf8)
+            request.setValue("min", forHTTPHeaderField: "Priority")
+            do {
+                let (_, response) = try await session.data(for: request)
+                if (response as? HTTPURLResponse)?.statusCode == 429 {
+                    self?.notice = "The ntfy server is limiting messages. Wait a little, or use your own ntfy server."
+                }
+            } catch {
+                self?.status = .offline(error.localizedDescription)
+            }
+        }
+    }
+
+    /// Keeps the Mac sending this session's screen (nil: the list) while
+    /// the phone shows it. The Mac's lease is 45 s; renew every 30 s.
+    func watch(_ session: String?) {
+        watching = .some(session)
+        send(.watch(session: session))
+        renewer?.cancel()
+        renewer = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                self?.send(.watch(session: session))
+            }
+        }
+    }
+
+    func stopWatching() {
+        watching = nil
+        renewer?.cancel(); renewer = nil
+    }
+}
+
+enum Keychain {
+    private static var base: [String: Any] { [kSecClass as String: kSecClassGenericPassword,
+                                              kSecAttrService as String: "relay-remote", kSecAttrAccount as String: "pairing"] }
+
+    static func load() -> String? {
+        var q = base
+        q[kSecReturnData as String] = true
+        var out: CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    static func save(_ link: String) {
+        delete()
+        var q = base
+        q[kSecValueData as String] = Data(link.utf8)
+        q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        SecItemAdd(q as CFDictionary, nil)
+    }
+
+    static func delete() { SecItemDelete(base as CFDictionary) }
+}

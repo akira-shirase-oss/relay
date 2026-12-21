@@ -1,126 +1,6 @@
 import CryptoKit
 import Foundation
-
-/// Remote Control: the user's phone drives Relay from anywhere through an
-/// ntfy server, without opening a port on the Mac.
-///
-/// - Pairing: a 32-byte secret, shown once as a QR code. Everything else
-///   (topics and keys) is derived from it, so the QR code is the only thing
-///   that ever leaves the Mac in the clear, and only to the phone's camera.
-/// - Every message is compressed, then sealed with AES-256-GCM. The topic is
-///   the additional authenticated data, and each direction has its own key
-///   and topic, so a message can never be replayed in the other direction.
-///   The ntfy server only ever sees random topic names and ciphertext.
-/// - Commands from the phone carry a time and a random id: Relay accepts each
-///   id once and only within two minutes of when it was sent.
-/// - What the phone may do is exactly what the `relay` command can do to a
-///   session: list, read the screen, press a key, type text.
-///
-/// The web page (`docs/remote/`) implements the same format in JavaScript;
-/// `RemoteTests` pins a shared test vector.
-public struct RemotePairing: Equatable, Sendable {
-    public static let pageURL = URL(string: "https://akira-shirase-oss.github.io/relay/remote/")!
-    public static let defaultServer = URL(string: "https://ntfy.sh")!
-    public static let version = "1"
-
-    public let secret: Data
-    public let server: URL
-
-    public init?(secret: Data, server: URL) {
-        guard secret.count == 32, Self.validServer(server.absoluteString) != nil else { return nil }
-        self.secret = secret
-        self.server = server
-    }
-
-    public static func generate(server: URL = defaultServer) -> RemotePairing {
-        let key = SymmetricKey(size: .bits256)
-        return RemotePairing(secret: key.withUnsafeBytes { Data($0) }, server: server)!
-    }
-
-    /// An ntfy server Relay will use: https anywhere, or http to this Mac
-    /// (for a server on the same machine). No query or fragment.
-    public static func validServer(_ text: String) -> URL? {
-        var trimmed = text.trimmingCharacters(in: .whitespaces)
-        while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        guard let url = URL(string: trimmed), let host = url.host, !host.isEmpty,
-              url.query == nil, url.fragment == nil, url.user == nil else { return nil }
-        switch url.scheme {
-        case "https": return url
-        case "http": return ["localhost", "127.0.0.1", "::1"].contains(host) ? url : nil
-        default: return nil
-        }
-    }
-
-    /// The link in the QR code. The secret is in the fragment, which
-    /// browsers never send to any server; the page keeps it on the phone.
-    public var link: URL {
-        URL(string: Self.pageURL.absoluteString + "#" + Self.version + "." + Base64URL.encode(secret)
-            + "." + Base64URL.encode(Data(server.absoluteString.utf8)))!
-    }
-
-    /// Reads a pairing link (or just its fragment).
-    public static func parse(_ text: String) -> RemotePairing? {
-        let fragment = text.split(separator: "#", maxSplits: 1).last.map(String.init) ?? text
-        let parts = fragment.split(separator: ".").map(String.init)
-        guard parts.count == 3, parts[0] == version, let secret = Base64URL.decode(parts[1]),
-              let serverData = Base64URL.decode(parts[2]),
-              let server = validServer(String(decoding: serverData, as: UTF8.self)) else { return nil }
-        return RemotePairing(secret: secret, server: server)
-    }
-
-    /// The topic the Mac sends on and the phone listens to.
-    public var macTopic: String { Self.topic(derive("mac-to-phone topic")) }
-    /// The topic the phone sends on and the Mac listens to.
-    public var phoneTopic: String { Self.topic(derive("phone-to-mac topic")) }
-    public var macKey: SymmetricKey { SymmetricKey(data: derive("mac-to-phone key")) }
-    public var phoneKey: SymmetricKey { SymmetricKey(data: derive("phone-to-mac key")) }
-
-    /// A short code both screens show, so the user can see they match.
-    public var fingerprint: String {
-        let bytes = derive("fingerprint").prefix(3)
-        return bytes.map { String(format: "%02X", $0) }.joined()
-    }
-
-    func derive(_ label: String) -> Data {
-        HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret), salt: Data("relay-remote-v1".utf8),
-                               info: Data(label.utf8), outputByteCount: 32).withUnsafeBytes { Data($0) }
-    }
-
-    static func topic(_ bytes: Data) -> String {
-        "relay" + bytes.prefix(16).map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-/// Sealing and opening messages: "1." + base64url(nonce ‖ ciphertext ‖ tag)
-/// of the deflated JSON, with the topic as authenticated data.
-public enum RemoteEnvelope {
-    /// ntfy.sh keeps messages up to 4,096 bytes as text; stay under it.
-    public static let maximumSize = 3_900
-    /// The most a message may inflate to.
-    public static let maximumPlaintext = 256 * 1024
-
-    public static func seal(_ json: Data, key: SymmetricKey, topic: String) throws -> String {
-        let compressed = try (json as NSData).compressed(using: .zlib) as Data
-        let box = try AES.GCM.seal(compressed, using: key, authenticating: Data(topic.utf8))
-        guard let combined = box.combined else { throw RemoteError("could not seal") }
-        return RemotePairing.version + "." + Base64URL.encode(combined)
-    }
-
-    public static func open(_ envelope: String, key: SymmetricKey, topic: String) -> Data? {
-        guard envelope.utf8.count <= 8_192, envelope.hasPrefix(RemotePairing.version + "."),
-              let combined = Base64URL.decode(String(envelope.dropFirst(2))), combined.count > 28,
-              let box = try? AES.GCM.SealedBox(combined: combined),
-              let compressed = try? AES.GCM.open(box, using: key, authenticating: Data(topic.utf8)),
-              let json = try? (compressed as NSData).decompressed(using: .zlib) as Data,
-              json.count <= maximumPlaintext else { return nil }
-        return json
-    }
-}
-
-public struct RemoteError: Error, CustomStringConvertible {
-    public var description: String
-    public init(_ d: String) { description = d }
-}
+@_exported import RemoteKit
 
 /// What the phone asks for.
 public enum RemoteCommand: Equatable, Sendable {
@@ -129,6 +9,25 @@ public enum RemoteCommand: Equatable, Sendable {
     case screen(session: String)
     case key(session: String, key: String)
     case text(session: String, text: String, enter: Bool)
+    /// Folders, agents and recent directories to start in.
+    case catalog
+    /// Start a session (Full Control only).
+    case start(PhoneCommand.StartRequest)
+    /// Close a session (Full Control only).
+    case close(session: String, force: Bool)
+    /// Stream a session's screen (or, with nil, the session list) as it changes.
+    case watch(session: String?)
+    /// The agent's last full reply.
+    case reply(session: String)
+
+    /// Starting and closing sessions run commands on the Mac: only with
+    /// Settings ▸ Remote Control ▸ Full Control on.
+    public var needsFullControl: Bool {
+        switch self {
+        case .start, .close: true
+        default: false
+        }
+    }
 
     /// Keys the phone may press: the `relay key` names plus digits for
     /// menu choices ("1. Yes  2. Yes, don't ask again  3. No").
@@ -177,6 +76,36 @@ public enum RemoteProtocol {
             let enter = o["enter"] as? Bool ?? true
             guard !text.isEmpty || enter else { return nil }
             command = .text(session: s, text: text, enter: enter)
+        case "catalog":
+            command = .catalog
+        case "watch":
+            if o["s"] == nil { command = .watch(session: nil) }
+            else { guard let s = session() else { return nil }; command = .watch(session: s) }
+        case "reply":
+            guard let s = session() else { return nil }
+            command = .reply(session: s)
+        case "close":
+            guard let s = session() else { return nil }
+            command = .close(session: s, force: o["force"] as? Bool ?? false)
+        case "start":
+            func field(_ key: String, _ limit: Int, multiline: Bool = false) -> String?? {
+                guard let raw = o[key] else { return .some(nil) }
+                guard let text = raw as? String, text.count <= limit else { return nil }
+                let clean = UntrustedText.clean(text.replacingOccurrences(of: "\r\n", with: "\n"), multiline: multiline)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                return .some(clean.isEmpty ? nil : clean)
+            }
+            guard let folder = field("folder", 80), let dir = field("dir", 1024), let agent = field("agent", 40),
+                  let prompt = field("prompt", RemoteCommand.maximumText, multiline: true),
+                  let cmd = field("cmd", RemoteCommand.maximumText), let title = field("title", 80) else { return nil }
+            if let agent, !agent.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) {
+                return nil
+            }
+            // An agent or a command, not both; a prompt only for an agent.
+            if agent != nil && cmd != nil { return nil }
+            if prompt != nil && agent == nil { return nil }
+            command = .start(PhoneCommand.StartRequest(folder: folder, directory: dir, agent: agent, prompt: prompt,
+                                                       command: cmd, title: title))
         default:
             return nil
         }
@@ -210,9 +139,43 @@ public enum RemoteProtocol {
         }
     }
 
-    public static func state(_ sessions: [SessionSummary], host: String, now: Date) -> Data {
+    public static func state(_ sessions: [SessionSummary], host: String, full: Bool = false, now: Date) -> Data {
         encode(["k": "state", "t": Int(now.timeIntervalSince1970 * 1000), "host": Board.oneLine(host, 40),
-                "sessions": sessions.prefix(40).map(\.json)])
+                "sessions": sessions.prefix(40).map(\.json), "full": full])
+    }
+
+    /// Where the phone can start, cut to fit one message.
+    public static func sealCatalog(folders: [MacMessage.Catalog.Folder], agents: [MacMessage.Catalog.Agent],
+                                   recents: [String], full: Bool, now: Date, key: SymmetricKey, topic: String) throws -> String {
+        var folders = Array(folders.prefix(40)), recents = Array(recents.prefix(12))
+        while true {
+            let json = encode(["k": "catalog", "t": Int(now.timeIntervalSince1970 * 1000), "full": full,
+                               "folders": folders.map { f -> [String: Any] in
+                                   var o: [String: Any] = ["name": Board.oneLine(f.name, 60)]
+                                   if let dir = f.dir { o["dir"] = dir }
+                                   return o
+                               },
+                               "agents": agents.prefix(12).map { ["command": $0.command, "name": Board.oneLine($0.name, 30)] },
+                               "recents": recents])
+            let sealed = try RemoteEnvelope.seal(json, key: key, topic: topic)
+            if sealed.utf8.count <= RemoteEnvelope.maximumSize || (folders.isEmpty && recents.isEmpty) { return sealed }
+            if !recents.isEmpty { recents.removeLast() } else { folders.removeLast() }
+        }
+    }
+
+    public static func started(session: String, title: String, now: Date) -> Data {
+        encode(["k": "started", "t": Int(now.timeIntervalSince1970 * 1000), "s": session, "title": Board.oneLine(title, 60)])
+    }
+
+    /// An agent's last reply: as much of its end as fits in one message.
+    public static func sealReply(session: String, text: String, now: Date, key: SymmetricKey, topic: String) throws -> String {
+        var body = String(UntrustedText.clean(text, multiline: true).suffix(60_000))
+        while true {
+            let json = encode(["k": "reply", "t": Int(now.timeIntervalSince1970 * 1000), "s": session, "text": body])
+            let sealed = try RemoteEnvelope.seal(json, key: key, topic: topic)
+            if sealed.utf8.count <= RemoteEnvelope.maximumSize || body.count <= 200 { return sealed }
+            body = "…" + body.suffix(body.count * 3 / 4)
+        }
     }
 
     public static func notice(_ text: String, session: String? = nil, now: Date) -> Data {
@@ -248,16 +211,24 @@ public struct RemoteInbox: Sendable {
     }
 }
 
-public enum Base64URL {
-    public static func encode(_ data: Data) -> String {
-        data.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+/// Turns a phone's start request into where and what to run.
+public enum RemoteStart {
+    /// A directory the phone named: "~" expanded, made absolute; nil if it
+    /// is not absolute.
+    public static func directory(_ text: String, home: String) -> String? {
+        var path = text
+        if path == "~" { path = home } else if path.hasPrefix("~/") { path = home + path.dropFirst(1) }
+        guard path.hasPrefix("/") else { return nil }
+        return (path as NSString).standardizingPath
     }
 
-    public static func decode(_ text: String) -> Data? {
-        guard text.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return nil }
-        var s = text.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        while s.count % 4 != 0 { s += "=" }
-        return Data(base64Encoded: s)
+    /// The command line for an agent and its first prompt, quoted for the shell.
+    public static func agentCommand(_ agent: String, prompt: String?) -> String {
+        guard let prompt, !prompt.isEmpty else { return agent }
+        return agent + " " + shellQuote(prompt)
+    }
+
+    public static func shellQuote(_ text: String) -> String {
+        "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 }

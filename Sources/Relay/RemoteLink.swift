@@ -11,8 +11,10 @@ import RelayCore
 /// The Mac only makes outgoing HTTPS requests to the ntfy server: it listens
 /// on one random topic and sends on another, and every message is sealed
 /// end to end (`RemotePairing`, `RemoteEnvelope`). Commands run through
-/// `SessionStore.handle`, the same path as the `relay` command, so the phone
-/// can do exactly what `relay list/read/key/send` can, and nothing else.
+/// `SessionStore.handle`, the same path as the `relay` command: by default
+/// the phone can do exactly what `relay list/read/key/send` can. With Full
+/// Control on (a separate switch), it can also start sessions (any agent or
+/// shell command, in any directory) and close them, like `relay new/close`.
 @MainActor
 @Observable
 final class RemoteLink {
@@ -51,6 +53,15 @@ final class RemoteLink {
     @ObservationIgnored private var flush: Task<Void, Never>?
     @ObservationIgnored private var rejected = 0
     @ObservationIgnored private var lastClockWarning = Date.distantPast
+    /// What the phone is looking at, and until when (it renews while it looks).
+    @ObservationIgnored private var watchedScreens: [String: Date] = [:]
+    @ObservationIgnored private var watchedListUntil = Date.distantPast
+    @ObservationIgnored private var watcher: Task<Void, Never>?
+    /// How long a watch lasts without renewal, and how often a watched
+    /// screen is checked (ntfy.sh refills about one request per 10 s after a
+    /// burst of 60, so only changes are sent).
+    static let watchLease: TimeInterval = 45
+    static let watchInterval: Duration = .seconds(3)
     @ObservationIgnored private lazy var urlSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         // ntfy sends a keepalive every 45 s on an open subscription.
@@ -69,6 +80,18 @@ final class RemoteLink {
             AppDefaults.shared.set(newValue, forKey: "remoteEnabled")
             if newValue, pairing == nil { replacePairing(server: RemotePairing.defaultServer) }
             restart()
+        }
+    }
+
+    /// The phone may start and close sessions: it can run anything on this
+    /// Mac. Off until the user turns it on.
+    var fullControl: Bool {
+        get { enabled && (Self.testLink != nil ? ProcessInfo.processInfo.environment["RELAY_TEST_REMOTE_FULL"] == "1"
+                                               : AppDefaults.shared.bool(forKey: "remoteFullControl")) }
+        set {
+            AppDefaults.shared.set(newValue, forKey: "remoteFullControl")
+            note(newValue ? "Full Control on: the phone can start and close sessions" : "Full Control off")
+            queue(state: true, screens: [], force: true)
         }
     }
 
@@ -174,6 +197,105 @@ final class RemoteLink {
             note(reply.ok ? "Phone typed “\(Board.oneLine(shown, 40))”\(enter ? " ⏎" : "") in \(title)"
                           : "Phone reply failed in \(title): \(reply.error ?? "")")
             refresh(id)
+        case .catalog:
+            sendCatalog()
+        case .watch(let id):
+            let until = Date().addingTimeInterval(Self.watchLease)
+            if let id { watchedScreens[id] = until; queue(state: false, screens: [id], force: true) }
+            else { watchedListUntil = until; queue(state: true, screens: [], force: true) }
+            startWatcher()
+        case .reply(let id):
+            guard target(id) != nil, let p = pairing else { return }
+            let reply = handler(ControlRequest(command: .reply, session: id))
+            guard reply.ok, let text = reply.text else {
+                send(RemoteProtocol.notice(reply.error.map { Board.oneLine($0, 160) } ?? "No reply recorded yet", session: id, now: Date()))
+                return
+            }
+            if let sealed = try? RemoteProtocol.sealReply(session: id, text: text, now: Date(), key: p.macKey, topic: p.macTopic) {
+                post(sealed, p)
+            }
+        case .start(let r):
+            guard fullControl else { return refuseFullControl() }
+            start(r, handler)
+        case .close(let id, let force):
+            guard fullControl else { return refuseFullControl() }
+            guard let title = target(id) else { return }
+            var request = ControlRequest(command: .close, session: id)
+            request.force = force
+            let reply = handler(request)
+            note(reply.ok ? "Phone closed \(title)" : "Phone could not close \(title): \(reply.error ?? "")")
+            if !reply.ok { send(RemoteProtocol.notice(Board.oneLine(reply.error ?? "Could not close", 160), session: id, now: Date())) }
+            watchedScreens[id] = nil
+            queue(state: true, screens: [])
+        }
+    }
+
+    private func refuseFullControl() {
+        note("Phone asked to start or close a session; Full Control is off")
+        send(RemoteProtocol.notice("Turn on Full Control in Relay ▸ Settings ▸ Remote Control to start and close sessions from your phone.", now: Date()))
+    }
+
+    private func start(_ r: PhoneCommand.StartRequest, _ handler: (ControlRequest) -> ControlResponse) {
+        let now = Date()
+        var command = r.command
+        if let agent = r.agent {
+            guard AppEnvironment.shared.installedAgents.contains(where: { $0.command == agent }) else {
+                send(RemoteProtocol.notice("\(agent) is not installed on this Mac", now: now))
+                return
+            }
+            command = RemoteStart.agentCommand(agent, prompt: r.prompt)
+        }
+        var directory: String?
+        if let dir = r.directory {
+            guard let path = RemoteStart.directory(dir, home: NSHomeDirectory()) else {
+                send(RemoteProtocol.notice("Use a full path (/… or ~/…)", now: now))
+                return
+            }
+            directory = path
+        }
+        var request = ControlRequest(command: .new, directory: directory,
+                                     title: r.title ?? r.agent.map { "\($0) (phone)" }, text: command,
+                                     folder: r.folder, workingDirectory: NSHomeDirectory())
+        request.focus = false
+        let reply = handler(request)
+        guard reply.ok, let session = reply.session else {
+            note("Phone could not start a session: \(reply.error ?? "")")
+            send(RemoteProtocol.notice(Board.oneLine(reply.error ?? "Could not start", 160), now: now))
+            return
+        }
+        let what = r.agent.map { a in r.prompt.map { "\(a): “\(Board.oneLine($0, 40))”" } ?? a } ?? command ?? "a shell"
+        note("Phone started \(what) in #\(session.number) \(session.title)")
+        send(RemoteProtocol.started(session: session.id, title: session.title, now: now))
+        watchedScreens[session.id] = now.addingTimeInterval(Self.watchLease)
+        startWatcher()
+        queue(state: true, screens: [session.id], force: true)
+    }
+
+    private func sendCatalog() {
+        guard let handler, let p = pairing else { return }
+        let folders = (handler(ControlRequest(command: .folders)).folders ?? []).map {
+            MacMessage.Catalog.Folder(name: $0.name, dir: $0.directory)
+        }
+        let agents = AppEnvironment.shared.installedAgents.map { MacMessage.Catalog.Agent(command: $0.command, name: $0.name) }
+        if let sealed = try? RemoteProtocol.sealCatalog(folders: folders, agents: agents, recents: Recents.directories,
+                                                        full: fullControl, now: Date(), key: p.macKey, topic: p.macTopic) {
+            post(sealed, p)
+        }
+    }
+
+    /// Sends what the phone watches when it changes, until the leases run out.
+    private func startWatcher() {
+        guard watcher == nil else { return }
+        watcher = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.watchInterval)
+                guard let self else { return }
+                let now = Date()
+                self.watchedScreens = self.watchedScreens.filter { $0.value > now }
+                let list = self.watchedListUntil > now
+                if self.watchedScreens.isEmpty && !list || !self.enabled { self.watcher = nil; return }
+                self.queue(state: list, screens: Array(self.watchedScreens.keys))
+            }
         }
     }
 
@@ -230,10 +352,10 @@ final class RemoteLink {
             }
             // Compared without the time it was made.
             let host = Host.current().localizedName ?? "Mac"
-            let fingerprint = RemoteProtocol.state(sessions, host: host, now: Date(timeIntervalSince1970: 0))
+            let fingerprint = RemoteProtocol.state(sessions, host: host, full: fullControl, now: Date(timeIntervalSince1970: 0))
             if forced || fingerprint != lastState {
                 lastState = fingerprint
-                send(RemoteProtocol.state(sessions, host: host, now: now))
+                send(RemoteProtocol.state(sessions, host: host, full: fullControl, now: now))
             }
         }
         for id in pendingScreens {

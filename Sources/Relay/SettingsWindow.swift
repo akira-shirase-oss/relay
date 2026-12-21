@@ -152,6 +152,7 @@ private struct PhoneSection: View {
 private struct RemoteSection: View {
     @State private var link = RemoteLink.shared
     @State private var enabled = RemoteLink.shared.enabled
+    @State private var fullControl = RemoteLink.shared.fullControl
     @State private var showCode = false
     @State private var server = RemoteLink.shared.pairing?.server.absoluteString ?? RemotePairing.defaultServer.absoluteString
     @State private var serverError = ""
@@ -195,6 +196,12 @@ private struct RemoteSection: View {
                         .disabled(server.trimmingCharacters(in: .whitespaces) == pairing.server.absoluteString)
                 }
                 if !serverError.isEmpty { Text(serverError).font(.system(size: 11)).foregroundStyle(.orange) }
+                Toggle("Full Control: start and close sessions from the phone", isOn: $fullControl)
+                    .onChange(of: fullControl) { _, v in RemoteLink.shared.fullControl = v }
+                if fullControl {
+                    Text("The paired phone can start any agent or shell command in any folder on this Mac. Use the Relay iPhone app with Face ID on, and Unpair All Phones if you lose the phone.")
+                        .font(.system(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
                 if !link.log.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         ForEach(link.log.prefix(8)) { entry in

@@ -1,0 +1,32 @@
+name: RelayPhone
+options:
+  bundleIdPrefix: io.github.akira-shirase-oss
+  deploymentTarget:
+    iOS: "17.0"
+packages:
+  Relay:
+    path: ..
+targets:
+  RelayPhone:
+    type: application
+    platform: iOS
+    sources: [RelayPhone]
+    dependencies:
+      - package: Relay
+        product: RemoteKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.akira-shirase-oss.relay.phone
+        PRODUCT_NAME: Relay
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Relay
+        INFOPLIST_KEY_NSCameraUsageDescription: Relay scans the pairing code your Mac shows.
+        INFOPLIST_KEY_NSFaceIDUsageDescription: Relay asks for Face ID before it lets anyone control your Mac.
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        CODE_SIGN_STYLE: Automatic

@@ -143,6 +143,26 @@ How it works, and why it is safe:
   **Unpair All Phones** makes a new key and cuts off every phone. Both
   screens show the same short code, so you can check you paired the right one.
 
+### The Relay iPhone app and Full Control
+
+`ios/` is a native iPhone app for the same link, with more power:
+
+- **Live screens.** Open a session and its screen follows along as it
+  changes; press keys (1, 2, 3, Return, Esc, arrows, y/n, Tab, Ctrl-C), type
+  replies, read the agent's last full reply.
+- **Start anything (Full Control).** Start Claude, Codex or any installed
+  agent with its first prompt, run a command, or open a shell, in a sidebar
+  folder, a recent directory or any path. Close sessions.
+- **Locked.** Face ID (or the passcode) when it opens and after a minute
+  away; the pairing is kept in the Keychain on that phone only.
+
+Full Control is a separate switch in Settings ▸ Remote Control, off until you
+turn it on: with it, the paired phone can run any command on your Mac. Without
+it, the app (and the web page) can only watch and answer.
+
+Build it: `cd ios && xcodegen generate && open RelayPhone.xcodeproj`, choose
+your iPhone, set your Apple ID as the Team (Signing & Capabilities), Run.
+
 The page is static (`docs/remote/`, served by GitHub Pages) and works with any
 ntfy server. ntfy.sh limits free use; for heavy use run your own ntfy server
 and enter its address in Settings.
