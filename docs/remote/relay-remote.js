@@ -98,3 +98,53 @@ export async function open(envelope, key, topic) {
 export function commandID() {
   return b64urlEncode(crypto.getRandomValues(new Uint8Array(12)));
 }
+
+// ---- Transport (mirrors RemoteKit/Transport.swift) -----------------------
+// ntfy: POST <server>/<topic>, stream <server>/<topic>/sse.
+// Firebase Realtime Database (*.firebaseio.com, *.firebasedatabase.app):
+// POST <db>/t/<topic>.json, stream the same path (server-sent events "put"
+// and "patch"); a reader empties its inbox on connect and deletes what it reads.
+
+export function isFirebase(server) {
+  const host = new URL(server).hostname.toLowerCase();
+  return host.endsWith('.firebaseio.com') || host.endsWith('.firebasedatabase.app');
+}
+
+const fbPath = (server, topic) => `${server}/t/${topic}.json`;
+const messageID = (id) => /^[A-Za-z0-9_-]{1,32}$/.test(id);
+
+export function streamURL(server, topic) {
+  return isFirebase(server) ? fbPath(server, topic) : `${server}/${topic}/sse`;
+}
+
+/** [url, fetch options] that send one sealed message. */
+export function postRequest(server, topic, body) {
+  return isFirebase(server)
+    ? [fbPath(server, topic), { method: 'POST', body: JSON.stringify(body) }]
+    : [`${server}/${topic}`, { method: 'POST', body, headers: { Priority: 'min' } }];
+}
+
+/** Firebase only: the URL that empties a topic, or deletes one message. */
+export function clearURL(server, topic) { return isFirebase(server) ? fbPath(server, topic) : null; }
+export function deleteURL(server, topic, id) {
+  return isFirebase(server) && messageID(id) ? `${server}/t/${topic}/${id}.json` : null;
+}
+
+/** Sealed messages in a Firebase "put"/"patch" event, oldest first, after lastID. */
+export function firebaseEvents(name, data, lastID = null) {
+  let o;
+  try { o = JSON.parse(data); } catch { return []; }
+  if (!o || typeof o.path !== 'string') return [];
+  const found = [];
+  if (o.path === '/' || name === 'patch') {
+    for (const [id, value] of Object.entries(o.data && typeof o.data === 'object' ? o.data : {})) {
+      if (typeof value === 'string') found.push([id, value]);
+    }
+  } else if (typeof o.data === 'string') {
+    found.push([o.path.slice(1), o.data]);
+  }
+  return found
+    .filter(([id]) => messageID(id) && (lastID === null || id > lastID))
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([id, message]) => ({ id, message }));
+}

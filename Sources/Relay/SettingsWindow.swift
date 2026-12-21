@@ -190,7 +190,7 @@ private struct RemoteSection: View {
                     }
                 }
                 HStack {
-                    TextField("ntfy server", text: $server, prompt: Text(RemotePairing.defaultServer.absoluteString))
+                    TextField("Message server", text: $server, prompt: Text(RemotePairing.defaultServer.absoluteString))
                         .onSubmit(applyServer)
                     Button("Use") { applyServer() }
                         .disabled(server.trimmingCharacters(in: .whitespaces) == pairing.server.absoluteString)
@@ -215,7 +215,7 @@ private struct RemoteSection: View {
                     }
                 }
             }
-            Text("Your phone lists your sessions, shows their screens, presses keys (approve a prompt with 1 or Return) and types replies, from anywhere. Messages go through the ntfy server end-to-end encrypted: it sees only random topic names and scrambled data. Your Mac opens no port. Every action from the phone is listed here. ntfy.sh limits free use; for heavy use, run your own ntfy server and enter its address.")
+            Text("Your phone lists your sessions, shows their screens, presses keys (approve a prompt with 1 or Return) and types replies, from anywhere. Messages go through the message server end-to-end encrypted: it sees only random topic names and scrambled data. Your Mac opens no port. Every action from the phone is listed here. ntfy.sh limits free use (a live screen updates slowly); for heavy use, enter your own ntfy server or a Firebase Realtime Database address (https://<name>.firebaseio.com, set up as in docs/firebase).")
                 .font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         } header: { Text("Remote Control") }
     }

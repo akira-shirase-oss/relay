@@ -66,29 +66,32 @@ struct SessionView: View {
             ScrollViewReader { proxy in
                 ScrollView([.vertical, .horizontal]) {
                     VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 6) {
-                            Circle().fill(Theme.color(for: session.state)).frame(width: 7, height: 7)
-                            Text(Theme.label(for: session.state))
-                            if let agent = session.agent { Text("· \(agent)") }
-                            Spacer()
-                            if let at = client.screenTimes[sessionID] {
-                                Text(at, style: .relative).monospacedDigit()
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 6) {
+                                Circle().fill(Theme.color(for: session.state)).frame(width: 7, height: 7)
+                                Text(Theme.label(for: session.state))
+                                if let agent = session.agent { Text("· \(agent)") }
+                                Spacer()
+                                if let at = client.screenTimes[sessionID] {
+                                    Text(at, style: .relative).monospacedDigit()
+                                }
                             }
+                            .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
+                            .frame(width: geo.size.width - 24)
+                            // Terminal lines never wrap: wrapping breaks boxes and
+                            // tables. The text shrinks to fit the terminal's width,
+                            // and scrolls sideways below the smallest size.
+                            Text(text)
+                                .font(.system(size: size, design: .monospaced))
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: true, vertical: true)
+                                .textSelection(.enabled)
                         }
-                        .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
-                        .frame(width: geo.size.width - 24)
-                        // Terminal lines never wrap: wrapping breaks boxes and
-                        // tables. The text shrinks to fit the terminal's width,
-                        // and scrolls sideways below the smallest size.
-                        Text(text)
-                            .font(.system(size: size, design: .monospaced))
-                            .lineLimit(nil)
-                            .fixedSize(horizontal: true, vertical: true)
-                            .textSelection(.enabled)
-                        Color.clear.frame(height: 1).id("end")
+                        .padding(12)
+                        .frame(minWidth: geo.size.width, alignment: .leading)
+                        // Outside the margin: scrolling to it keeps the margin in view.
+                        Color.clear.frame(width: 1, height: 1).id("end")
                     }
-                    .padding(12)
-                    .frame(minWidth: geo.size.width, alignment: .leading)
                 }
                 .background(Color(.secondarySystemBackground))
                 .onChange(of: client.screens[sessionID]) { proxy.scrollTo("end", anchor: .bottomLeading) }

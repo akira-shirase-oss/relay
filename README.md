@@ -164,8 +164,10 @@ Build it: `cd ios && xcodegen generate && open RelayPhone.xcodeproj`, choose
 your iPhone, set your Apple ID as the Team (Signing & Capabilities), Run.
 
 The page is static (`docs/remote/`, served by GitHub Pages) and works with any
-ntfy server. ntfy.sh limits free use; for heavy use run your own ntfy server
-and enter its address in Settings.
+ntfy server. ntfy.sh limits free use (live screens update slowly, and it refuses
+messages sent from web pages); for heavy use, enter your own ntfy server or a
+free Firebase Realtime Database in Settings ▸ Remote Control ▸ Message server.
+Setting up Firebase takes a few minutes: see [docs/firebase](docs/firebase/README.md).
 
 ## Agents know Relay from their first message
 

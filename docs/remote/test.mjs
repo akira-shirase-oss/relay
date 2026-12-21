@@ -40,3 +40,27 @@ if (process.argv[3]) {
   console.log('fromSwift  ', JSON.stringify(fromSwift));
 }
 console.log('ok');
+
+// Transport (mirrors RemoteTransportTests.swift).
+{
+  const { isFirebase, streamURL, postRequest, clearURL, deleteURL, firebaseEvents } = await import('./relay-remote.js');
+  const fb = 'https://relay-x-default-rtdb.firebaseio.com';
+  const t = 'relay' + 'ab'.repeat(16);
+  assert.equal(isFirebase('https://ntfy.sh'), false);
+  assert.equal(isFirebase(fb), true);
+  assert.equal(isFirebase('https://firebaseio.com.evil.example'), false);
+  assert.equal(streamURL('https://ntfy.sh', t), `https://ntfy.sh/${t}/sse`);
+  assert.equal(streamURL(fb, t), `${fb}/t/${t}.json`);
+  assert.deepEqual(postRequest(fb, t, '1.abc'), [`${fb}/t/${t}.json`, { method: 'POST', body: '"1.abc"' }]);
+  assert.equal(postRequest('https://ntfy.sh', t, '1.abc')[1].headers.Priority, 'min');
+  assert.equal(clearURL('https://ntfy.sh', t), null);
+  assert.equal(deleteURL(fb, t, '../x'), null);
+  assert.equal(deleteURL(fb, t, '-P1'), `${fb}/t/${t}/-P1.json`);
+  const snap = JSON.stringify({ path: '/', data: { '-B': '1.b', '-A': '1.a', 'bad/id': '1.c', '-C': { x: 1 } } });
+  assert.deepEqual(firebaseEvents('put', snap).map((e) => e.id), ['-A', '-B']);
+  assert.deepEqual(firebaseEvents('put', JSON.stringify({ path: '/-D', data: '1.d' })), [{ id: '-D', message: '1.d' }]);
+  assert.deepEqual(firebaseEvents('put', JSON.stringify({ path: '/-D', data: null })), []);
+  assert.deepEqual(firebaseEvents('put', snap, '-A').map((e) => e.id), ['-B']);
+  assert.deepEqual(firebaseEvents('keep-alive', 'null'), []);
+  console.log('transport ok');
+}

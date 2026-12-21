@@ -1,6 +1,9 @@
 // Relay Remote Control page. Text from the Mac is only ever put in the page
 // with textContent; it is never parsed as HTML.
-import { channel, seal, open, parseFragment, b64urlEncode, b64urlDecode, commandID } from './relay-remote.js';
+import {
+  channel, seal, open, parseFragment, b64urlEncode, b64urlDecode, commandID,
+  isFirebase, streamURL, postRequest, clearURL, deleteURL, firebaseEvents,
+} from './relay-remote.js';
 
 const $ = (id) => document.getElementById(id);
 const STORE = 'relay-remote-pairing';
@@ -47,32 +50,56 @@ $('unpair').addEventListener('click', () => {
 
 // ---- Connection ----------------------------------------------------------
 
-function connect() {
+async function connect() {
   source?.close();
   setDot('connecting');
-  source = new EventSource(`${ch.server}/${ch.macTopic}/sse`);
-  source.addEventListener('open', () => { setDot('connecting'); hello(); });
-  source.addEventListener('message', async (event) => {
-    let outer;
-    try { outer = JSON.parse(event.data); } catch { return; }
-    if (outer.event !== 'message' || typeof outer.message !== 'string') return;
-    const msg = await open(outer.message, ch.macKey, ch.macTopic);
-    if (!msg || typeof msg.t !== 'number' || Date.now() - msg.t > 10 * 60 * 1000) return;
-    receive(msg);
-  });
+  if (isFirebase(ch.server)) {
+    // Firebase keeps what nobody read: start from an empty inbox.
+    try { await fetch(clearURL(ch.server, ch.macTopic), { method: 'DELETE' }); } catch { /* offline: the stream says so */ }
+    source = new EventSource(streamURL(ch.server, ch.macTopic));
+    let lastID = null;
+    let opened = false;
+    const onEvent = (name) => async (event) => {
+      if (!opened && JSON.parse(event.data || '{}').path === '/') { opened = true; hello(); }
+      for (const { id, message } of firebaseEvents(name, event.data, lastID)) {
+        lastID = id;
+        fetch(deleteURL(ch.server, ch.macTopic, id), { method: 'DELETE' }).catch(() => {});
+        await deliver(message);
+      }
+    };
+    source.addEventListener('put', onEvent('put'));
+    source.addEventListener('patch', onEvent('patch'));
+    source.addEventListener('cancel', () => { setDot('offline'); notice('The database closed the connection.'); });
+  } else {
+    source = new EventSource(streamURL(ch.server, ch.macTopic));
+    source.addEventListener('open', () => { setDot('connecting'); hello(); });
+    source.addEventListener('message', async (event) => {
+      let outer;
+      try { outer = JSON.parse(event.data); } catch { return; }
+      if (outer.event !== 'message' || typeof outer.message !== 'string') return;
+      await deliver(outer.message);
+    });
+  }
   source.addEventListener('error', () => setDot('offline'));
+}
+
+async function deliver(sealed) {
+  const msg = await open(sealed, ch.macKey, ch.macTopic);
+  if (!msg || typeof msg.t !== 'number' || Date.now() - msg.t > 10 * 60 * 1000) return;
+  receive(msg);
 }
 
 async function send(command) {
   const body = await seal({ ...command, n: commandID(), t: Date.now() }, ch.phoneKey, ch.phoneTopic);
+  const what = isFirebase(ch.server) ? 'The database' : 'The ntfy server';
   try {
-    const r = await fetch(`${ch.server}/${ch.phoneTopic}`, { method: 'POST', body, headers: { Priority: 'min' } });
-    if (!r.ok) notice(r.status === 429 ? 'The ntfy server is rate-limiting. Try again in a minute.' : `The ntfy server answered ${r.status}.`);
+    const r = await fetch(...postRequest(ch.server, ch.phoneTopic, body));
+    if (!r.ok) notice(r.status === 429 ? `${what} is rate-limiting. Try again in a minute.` : `${what} answered ${r.status}.`);
   } catch {
     // ntfy.sh refuses messages sent from web pages (CORS 403), which looks
     // the same as being offline here: say both.
     notice(navigator.onLine
-      ? `${new URL(ch.server).host} did not accept the message. Public ntfy.sh blocks sending from web pages: use your own ntfy server (Relay ▸ Settings ▸ Remote Control).`
+      ? `${new URL(ch.server).host} did not accept the message. Public ntfy.sh blocks sending from web pages: use your own ntfy server or Firebase (Relay ▸ Settings ▸ Remote Control).`
       : 'You are offline. Check your connection.');
   }
 }

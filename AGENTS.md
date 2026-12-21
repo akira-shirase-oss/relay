@@ -6,8 +6,8 @@ running command-line coding agents. Read `README.md` first.
 ## Rules
 
 - **Light first.** No Electron/web views, no built-in AI, no accounts, no
-  telemetry, no network calls beyond updates and the ntfy features the user
-  turns on. New dependencies need a strong reason.
+  telemetry, no network calls beyond updates and the ntfy/Firebase features
+  the user turns on. New dependencies need a strong reason.
 - **Budgets** (check after UI changes), measured with `footprint -p <pid>`:
   release app under 15 MB; launch under 200 ms; idle with one session under
   60 MB; **10 sessions under 60 MB** with normal output (39 MB measured), and
@@ -30,8 +30,11 @@ running command-line coding agents. Read `README.md` first.
   `getpeereid` checked), close-on-exec, one request per connection. Never add
   a URL scheme or a listening port that can run commands.
 - **Remote Control is the one remote way in** (maintainer's decision,
-  2026-12-19). Off until the user turns it on; outgoing HTTPS to an ntfy
-  server only; every message end-to-end sealed (`RemoteEnvelope`), fresh
+  2026-12-19). Off until the user turns it on; outgoing HTTPS to the
+  message server only: ntfy (default) or a Firebase Realtime Database
+  (maintainer's decision, 2026-12-21; `RemoteTransport` picks by the
+  pairing's server; rules in `docs/firebase/`; a reader clears its inbox on
+  connect and deletes what it reads); every message end-to-end sealed (`RemoteEnvelope`), fresh
   within two minutes and accepted once (`RemoteInbox`); paired by QR code,
   revoked by a new key. By default the phone gets exactly `relay
   list/read/key/send` (+ watch, last reply), through `SessionStore.handle`.

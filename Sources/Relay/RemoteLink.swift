@@ -128,17 +128,23 @@ final class RemoteLink {
         var delay: Double = 2
         while !Task.isCancelled {
             status = .connecting
-            var url = p.server.appending(path: p.phoneTopic).appending(path: "json")
-            if let lastEventID { url.append(queryItems: [URLQueryItem(name: "since", value: lastEventID)]) }
             do {
-                let (bytes, response) = try await urlSession.bytes(for: URLRequest(url: url))
+                // Firebase keeps what nobody read: start from an empty inbox
+                // (anything there is too old to run anyway).
+                if lastEventID == nil, let clear = RemoteTransport.clear(server: p.server, topic: p.phoneTopic) {
+                    _ = try? await urlSession.data(for: clear)
+                }
+                let request = RemoteTransport.stream(server: p.server, topic: p.phoneTopic, since: lastEventID)
+                let (bytes, response) = try await urlSession.bytes(for: request)
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard code == 200 else { throw RemoteError("the server answered \(code)") }
                 status = .connected
                 delay = 2
+                var reader = RemoteTransport.Reader(kind: RemoteTransport.kind(of: p.server), since: lastEventID)
                 for try await line in bytes.lines {
                     if Task.isCancelled { return }
-                    receive(line, p)
+                    for event in reader.feed(line) { receive(event, p) }
+                    if reader.cancelled { throw RemoteError("the database closed the connection") }
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -149,10 +155,13 @@ final class RemoteLink {
         }
     }
 
-    private func receive(_ line: String, _ p: RemotePairing) {
-        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-              object["event"] as? String == "message", let message = object["message"] as? String else { return }
-        if let id = object["id"] as? String, id.count <= 64 { lastEventID = id }
+    private func receive(_ event: RemoteTransport.Event, _ p: RemotePairing) {
+        let message = event.message
+        lastEventID = event.id
+        if let delete = RemoteTransport.delete(server: p.server, topic: p.phoneTopic, id: event.id) {
+            let session = urlSession
+            Task { _ = try? await session.data(for: delete) }
+        }
         let now = Date()
         if let json = RemoteEnvelope.open(message, key: p.phoneKey, topic: p.phoneTopic),
            let incoming = RemoteProtocol.parse(json), abs(now.timeIntervalSince(incoming.sentAt)) > RemoteProtocol.window,
@@ -383,12 +392,7 @@ final class RemoteLink {
         let session = urlSession
         sending = Task {
             await previous?.value
-            var request = URLRequest(url: p.server.appending(path: p.macTopic), timeoutInterval: 15)
-            request.httpMethod = "POST"
-            request.httpBody = Data(envelope.utf8)
-            // Not shown as a notification by ntfy apps subscribed by mistake.
-            request.setValue("min", forHTTPHeaderField: "Priority")
-            _ = try? await session.data(for: request)
+            _ = try? await session.data(for: RemoteTransport.post(server: p.server, topic: p.macTopic, body: envelope))
         }
     }
 

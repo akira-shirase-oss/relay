@@ -1,0 +1,16 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "t": {
+      "$topic": {
+        ".read": "$topic.matches(/^relay[0-9a-f]{32}$/)",
+        "$msg": {
+          ".write": "$topic.matches(/^relay[0-9a-f]{32}$/) && $msg.matches(/^[A-Za-z0-9_-]{1,32}$/)",
+          ".validate": "newData.isString() && newData.val().length <= 4000 && newData.val().matches(/^1\\.[A-Za-z0-9_-]+$/)"
+        },
+        ".write": "$topic.matches(/^relay[0-9a-f]{32}$/) && !newData.exists()"
+      }
+    }
+  }
+}

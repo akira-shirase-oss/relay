@@ -92,17 +92,26 @@ final class RemoteClient {
         var delay: Double = 1
         while !Task.isCancelled {
             if status != .online { status = .connecting }
-            var url = p.server.appending(path: p.macTopic).appending(path: "json")
-            // Only what is new: older screens are stale.
-            url.append(queryItems: [URLQueryItem(name: "since", value: lastEventID ?? "20s")])
             do {
-                let (bytes, response) = try await urlSession.bytes(for: URLRequest(url: url))
+                // Firebase keeps what nobody read: start from an empty inbox
+                // (older screens are stale), then ask for the current state.
+                if lastEventID == nil, let clear = RemoteTransport.clear(server: p.server, topic: p.macTopic) {
+                    _ = try? await urlSession.data(for: clear)
+                }
+                // ntfy: only what is new; older screens are stale.
+                let request = RemoteTransport.stream(server: p.server, topic: p.macTopic, since: lastEventID, freshSeconds: 20)
+                let (bytes, response) = try await urlSession.bytes(for: request)
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard code == 200 else { throw RemoteError(code == 429 ? "the ntfy server is limiting messages" : "server answered \(code)") }
                 delay = 1
+                var reader = RemoteTransport.Reader(kind: RemoteTransport.kind(of: p.server), since: lastEventID)
                 for try await line in bytes.lines {
                     if Task.isCancelled { return }
-                    receive(line, p)
+                    let wasOpen = reader.opened
+                    let events = reader.feed(line)
+                    if reader.opened, !wasOpen, lastStateAt == nil { status = .connecting; send(.hello) }
+                    for event in events { receive(event, p) }
+                    if reader.cancelled { throw RemoteError("the database closed the connection") }
                 }
             } catch {
                 if Task.isCancelled { return }
@@ -113,11 +122,13 @@ final class RemoteClient {
         }
     }
 
-    private func receive(_ line: String, _ p: RemotePairing) {
-        guard let o = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else { return }
-        if o["event"] as? String == "open", lastStateAt == nil { status = .connecting }
-        guard o["event"] as? String == "message", let message = o["message"] as? String else { return }
-        if let id = o["id"] as? String { lastEventID = id }
+    private func receive(_ event: RemoteTransport.Event, _ p: RemotePairing) {
+        let message = event.message
+        lastEventID = event.id
+        if let delete = RemoteTransport.delete(server: p.server, topic: p.macTopic, id: event.id) {
+            let session = urlSession
+            Task { _ = try? await session.data(for: delete) }
+        }
         guard let json = RemoteEnvelope.open(message, key: p.macKey, topic: p.macTopic),
               let msg = MacMessage.decode(json) else { return }
         switch msg {
@@ -160,10 +171,7 @@ final class RemoteClient {
         let session = urlSession
         sending = Task { [weak self] in
             await previous?.value
-            var request = URLRequest(url: p.server.appending(path: p.phoneTopic), timeoutInterval: 15)
-            request.httpMethod = "POST"
-            request.httpBody = Data(sealed.utf8)
-            request.setValue("min", forHTTPHeaderField: "Priority")
+            let request = RemoteTransport.post(server: p.server, topic: p.phoneTopic, body: sealed)
             do {
                 let (_, response) = try await session.data(for: request)
                 if (response as? HTTPURLResponse)?.statusCode == 429 {
