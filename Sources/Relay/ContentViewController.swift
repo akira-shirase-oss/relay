@@ -87,7 +87,8 @@ final class ContentViewController: NSViewController {
     }
 
     func focusSelectedPane() {
-        guard let pane = store.selected?.focusedPane, let window = view.window else { return }
+        guard !showsOverview, !showsReview, let pane = store.selected?.focusedPane,
+              let window = view.window, pane.terminal.window === window else { return }
         if window.firstResponder !== pane.terminal { window.makeFirstResponder(pane.terminal) }
     }
 

@@ -117,6 +117,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
     }
 
     private func firstResponderChanged(_ responder: NSResponder?) {
+        if Self.leavesTerminal(responder) { reclaimTypingFocus() }
         guard let view = responder as? NSView,
               let pane = store.selected?.panes.first(where: { view === $0.terminal || view.isDescendant(of: $0.host) })
         else { return }
@@ -439,8 +440,37 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolba
 
     // MARK: Window
 
+    /// True when keyboard focus went somewhere you cannot type: the sidebar
+    /// list, a button, empty space, or nowhere after a view was swapped out.
+    /// Text fields and terminals keep it.
+    private static func leavesTerminal(_ responder: NSResponder?) -> Bool {
+        guard let responder else { return true }
+        if responder is NSTextInputClient || responder is NSTextField { return false }
+        return true
+    }
+
+    /// Puts typing back into the selected pane on the next turn of the run
+    /// loop (after the click or view swap that moved it has finished). Without
+    /// this, coming back to the window, clicking the selected session in the
+    /// sidebar, or a pane rebuild while away left keys going nowhere.
+    private func reclaimTypingFocus(tries: Int = 40) {
+        // While a button is held (a click or drag in the sidebar), wait for
+        // the release: up to 40 × 50 ms, then give up.
+        let delay = tries == 40 ? 0 : 0.05
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, let window = self.window, window.isKeyWindow,
+                  Self.leavesTerminal(window.firstResponder) else { return }
+            if NSEvent.pressedMouseButtons != 0 {
+                if tries > 0 { self.reclaimTypingFocus(tries: tries - 1) }
+                return
+            }
+            self.content.focusSelectedPane()
+        }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
         store.isWindowKey = true
+        reclaimTypingFocus()
         if let id = store.selectedID { Notifier.shared.clear(sessionID: id) }
     }
 
