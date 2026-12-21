@@ -60,31 +60,52 @@ struct SessionView: View {
     }
 
     private var screen: some View {
-        ScrollViewReader { proxy in
-            ScrollView([.vertical]) {
-                VStack(alignment: .leading, spacing: 0) {
-                    HStack(spacing: 6) {
-                        Circle().fill(Theme.color(for: session.state)).frame(width: 7, height: 7)
-                        Text(Theme.label(for: session.state))
-                        if let agent = session.agent { Text("· \(agent)") }
-                        Spacer()
-                        if let at = client.screenTimes[sessionID] {
-                            Text(at, style: .relative).monospacedDigit()
+        GeometryReader { geo in
+            let text = client.screens[sessionID] ?? "Loading the screen…"
+            let size = Self.fittingFontSize(for: text, width: geo.size.width - 24)
+            ScrollViewReader { proxy in
+                ScrollView([.vertical, .horizontal]) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 6) {
+                            Circle().fill(Theme.color(for: session.state)).frame(width: 7, height: 7)
+                            Text(Theme.label(for: session.state))
+                            if let agent = session.agent { Text("· \(agent)") }
+                            Spacer()
+                            if let at = client.screenTimes[sessionID] {
+                                Text(at, style: .relative).monospacedDigit()
+                            }
                         }
+                        .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
+                        .frame(width: geo.size.width - 24)
+                        // Terminal lines never wrap: wrapping breaks boxes and
+                        // tables. The text shrinks to fit the terminal's width,
+                        // and scrolls sideways below the smallest size.
+                        Text(text)
+                            .font(.system(size: size, design: .monospaced))
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: true, vertical: true)
+                            .textSelection(.enabled)
+                        Color.clear.frame(height: 1).id("end")
                     }
-                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 8)
-                    Text(client.screens[sessionID] ?? "Loading the screen…")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Color.clear.frame(height: 1).id("end")
+                    .padding(12)
+                    .frame(minWidth: geo.size.width, alignment: .leading)
                 }
-                .padding(12)
+                .background(Color(.secondarySystemBackground))
+                .onChange(of: client.screens[sessionID]) { proxy.scrollTo("end", anchor: .bottomLeading) }
+                .onAppear { proxy.scrollTo("end", anchor: .bottomLeading) }
             }
-            .background(Color(.secondarySystemBackground))
-            .onChange(of: client.screens[sessionID]) { proxy.scrollTo("end", anchor: .bottom) }
-            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
         }
+    }
+
+    /// The largest size (7 to 11.5 pt) at which the screen's widest line fits.
+    static func fittingFontSize(for text: String, width: CGFloat) -> CGFloat {
+        let columns = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { line in line.reversed().drop { $0 == " " }.count }
+            .max() ?? 0
+        guard columns > 0, width > 0 else { return 11.5 }
+        let advance = ("M" as NSString).size(withAttributes: [.font: UIFont.monospacedSystemFont(ofSize: 1, weight: .regular)]).width
+        let fit = width / CGFloat(columns) / advance
+        return min(11.5, max(7, (fit * 2).rounded(.down) / 2))
     }
 
     private var keyBar: some View {
